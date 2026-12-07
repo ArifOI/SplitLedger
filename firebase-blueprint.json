@@ -1,0 +1,490 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile, currency preferences, theme settings, biometric metadata, and encrypted keyring backup.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "defaultCurrency": {
+          "type": "string",
+          "enum": ["INR", "USD", "EUR", "GBP", "JPY", "AED", "THB", "SGD"]
+        },
+        "themePreference": {
+          "type": "string",
+          "enum": ["system", "light", "dark"]
+        },
+        "biometricEnabled": {
+          "type": "boolean"
+        },
+        "pinHash": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "webauthnCredentialId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 512
+        },
+        "keyringBackup": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16384
+        },
+        "notificationsEnabled": {
+          "type": "boolean"
+        },
+        "upiId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "defaultCurrency", "themePreference", "biometricEnabled", "notificationsEnabled", "createdAt", "updatedAt"]
+    },
+    "ExpenseGroup": {
+      "title": "ExpenseGroup",
+      "description": "Shared trip or household group with budget cap, base currency, and AES-GCM key metadata.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list of Firebase UIDs belonging to this group (max 25)."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["trip", "household"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "encryptedMeta": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 4096
+        },
+        "encryptedMetaIv": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "baseCurrency": {
+          "type": "string",
+          "enum": ["INR", "USD", "EUR", "GBP", "JPY", "AED", "THB", "SGD"]
+        },
+        "budgetLimit": {
+          "type": "number"
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "keyFingerprint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "memberUids", "kind", "name", "baseCurrency", "budgetLimit", "inviteCode", "keyFingerprint", "createdAt", "updatedAt"]
+    },
+    "GroupMember": {
+      "title": "GroupMember",
+      "description": "A participant in a trip or household (authenticated user or offline trip companion).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupMemberUids": {
+          "type": "array"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "member", "companion"]
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "encryptedProfile": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "encryptedProfileIv": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "upiId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "groupId", "groupMemberUids", "uid", "role", "displayName", "createdBy", "createdAt", "updatedAt"]
+    },
+    "GroupExpense": {
+      "title": "GroupExpense",
+      "description": "Shared expense record with multi-currency conversion, split breakdown, and AES-GCM encrypted details.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupMemberUids": {
+          "type": "array"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["INR", "USD", "EUR", "GBP", "JPY", "AED", "THB", "SGD"]
+        },
+        "fxRateToBase": {
+          "type": "number"
+        },
+        "baseAmount": {
+          "type": "number"
+        },
+        "paidByMemberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "splitType": {
+          "type": "string",
+          "enum": ["equal", "exact", "percent", "shares"]
+        },
+        "splits": {
+          "type": "object"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["stay", "food", "transport", "utilities", "groceries", "activities", "shopping", "other"]
+        },
+        "expenseDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 32
+        },
+        "encryptedPayload": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "encryptedIv": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "fallbackTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "groupId", "groupMemberUids", "amount", "currency", "fxRateToBase", "baseAmount", "paidByMemberId", "splitType", "splits", "category", "expenseDate", "encryptedPayload", "encryptedIv", "fallbackTitle", "createdBy", "createdAt", "updatedAt"]
+    },
+    "GroupSettlement": {
+      "title": "GroupSettlement",
+      "description": "Immutable debt settlement recorded via UPI QR, Razorpay/Stripe simulation, or cash.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupMemberUids": {
+          "type": "array"
+        },
+        "fromMemberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toMemberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["INR", "USD", "EUR", "GBP", "JPY", "AED", "THB", "SGD"]
+        },
+        "fxRateToBase": {
+          "type": "number"
+        },
+        "baseAmount": {
+          "type": "number"
+        },
+        "method": {
+          "type": "string",
+          "enum": ["upi_qr", "razorpay_sim", "stripe_sim", "cash"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed"]
+        },
+        "transactionRef": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128
+        },
+        "encryptedMemo": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "encryptedMemoIv": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "groupId", "groupMemberUids", "fromMemberId", "toMemberId", "amount", "currency", "fxRateToBase", "baseAmount", "method", "status", "transactionRef", "createdBy", "createdAt"]
+    },
+    "UserAlert": {
+      "title": "UserAlert",
+      "description": "Pending debt reminder or group budget threshold alert for a user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "alertType": {
+          "type": "string",
+          "enum": ["budget_80", "budget_100", "pending_debt", "settlement_received"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "userId", "groupId", "alertType", "title", "message", "read", "createdAt", "updatedAt"]
+    },
+    "GroupInvite": {
+      "title": "GroupInvite",
+      "description": "Invite token mapping an unguessable code to a group ID.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "groupId", "groupName", "createdBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated user profile, preferences, and biometric/keyring backup."
+    },
+    "/users/{userId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/UserAlert" },
+      "description": "Pending debt reminders and group budget alerts."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/ExpenseGroup" },
+      "description": "Shared trips and household groups."
+    },
+    "/groups/{groupId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/GroupMember" },
+      "description": "Participants belonging to a group."
+    },
+    "/groups/{groupId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/GroupExpense" },
+      "description": "Encrypted multi-currency shared expenses."
+    },
+    "/groups/{groupId}/settlements/{settlementId}": {
+      "schema": { "$ref": "#/entities/GroupSettlement" },
+      "description": "Immutable debt settlement records."
+    },
+    "/invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/GroupInvite" },
+      "description": "Single-get invite code lookup for joining shared groups."
+    }
+  }
+}

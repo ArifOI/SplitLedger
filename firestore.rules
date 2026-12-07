@@ -1,0 +1,385 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCurrency(code) {
+      return code in ['INR', 'USD', 'EUR', 'GBP', 'JPY', 'AED', 'THB', 'SGD'];
+    }
+
+    function isValidMemberUids(arr) {
+      return arr is list &&
+        arr.size() >= 1 &&
+        arr.size() <= 25 &&
+        arr[0] is string &&
+        arr[0].size() >= 1 &&
+        arr[0].size() <= 128;
+    }
+
+    function isGroupMember(groupId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/groups/$(groupId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids;
+    }
+
+    function isGroupMemberAfter(groupId) {
+      return isSignedIn() &&
+        existsAfter(/databases/$(database)/documents/groups/$(groupId)) &&
+        request.auth.uid in getAfter(/databases/$(database)/documents/groups/$(groupId)).data.memberUids;
+    }
+
+    function isGroupOwner(groupId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/groups/$(groupId)) &&
+        get(/databases/$(database)/documents/groups/$(groupId)).data.ownerId == request.auth.uid;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        isValidCurrency(data.defaultCurrency) &&
+        data.themePreference in ['system', 'light', 'dark'] &&
+        data.biometricEnabled is bool &&
+        data.notificationsEnabled is bool &&
+        (!('pinHash' in data) || (data.pinHash is string && data.pinHash.size() <= 128)) &&
+        (!('webauthnCredentialId' in data) || (data.webauthnCredentialId is string && data.webauthnCredentialId.size() <= 512)) &&
+        (!('keyringBackup' in data) || (data.keyringBackup is string && data.keyringBackup.size() <= 16384)) &&
+        (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 100)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserAlert(data, alertId, userId) {
+      return data.id is string && data.id == alertId && isValidId(data.id) &&
+        data.userId is string && data.userId == userId && isValidId(data.userId) &&
+        data.groupId is string && isValidId(data.groupId) &&
+        data.alertType in ['budget_80', 'budget_100', 'pending_debt', 'settlement_received'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
+        data.read is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGroup(data, groupId) {
+      return data.id is string && data.id == groupId && isValidId(data.id) &&
+        data.ownerId is string && isValidId(data.ownerId) &&
+        isValidMemberUids(data.memberUids) &&
+        data.kind in ['trip', 'household'] &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        (!('encryptedMeta' in data) || (data.encryptedMeta is string && data.encryptedMeta.size() <= 4096)) &&
+        (!('encryptedMetaIv' in data) || (data.encryptedMetaIv is string && data.encryptedMetaIv.size() <= 128)) &&
+        isValidCurrency(data.baseCurrency) &&
+        data.budgetLimit is number && data.budgetLimit >= 0 && data.budgetLimit <= 1000000000 &&
+        data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 64 && isValidId(data.inviteCode) &&
+        data.keyFingerprint is string && data.keyFingerprint.size() >= 1 && data.keyFingerprint.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGroupMember(data, memberId, groupId) {
+      return data.id is string && data.id == memberId && isValidId(data.id) &&
+        data.groupId is string && data.groupId == groupId && isValidId(data.groupId) &&
+        isValidMemberUids(data.groupMemberUids) &&
+        data.uid is string && data.uid.size() <= 128 &&
+        data.role in ['owner', 'member', 'companion'] &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        (!('encryptedProfile' in data) || (data.encryptedProfile is string && data.encryptedProfile.size() <= 2048)) &&
+        (!('encryptedProfileIv' in data) || (data.encryptedProfileIv is string && data.encryptedProfileIv.size() <= 128)) &&
+        (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 100)) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGroupExpense(data, expenseId, groupId) {
+      return data.id is string && data.id == expenseId && isValidId(data.id) &&
+        data.groupId is string && data.groupId == groupId && isValidId(data.groupId) &&
+        isValidMemberUids(data.groupMemberUids) &&
+        data.amount is number && data.amount > 0 && data.amount <= 100000000 &&
+        isValidCurrency(data.currency) &&
+        data.fxRateToBase is number && data.fxRateToBase > 0 && data.fxRateToBase <= 100000 &&
+        data.baseAmount is number && data.baseAmount > 0 && data.baseAmount <= 1000000000 &&
+        data.paidByMemberId is string && isValidId(data.paidByMemberId) &&
+        data.splitType in ['equal', 'exact', 'percent', 'shares'] &&
+        data.splits is map && data.splits.keys().size() >= 1 && data.splits.keys().size() <= 25 &&
+        data.category in ['stay', 'food', 'transport', 'utilities', 'groceries', 'activities', 'shopping', 'other'] &&
+        data.expenseDate is string && data.expenseDate.size() >= 8 && data.expenseDate.size() <= 32 &&
+        data.encryptedPayload is string && data.encryptedPayload.size() >= 1 && data.encryptedPayload.size() <= 8192 &&
+        data.encryptedIv is string && data.encryptedIv.size() >= 1 && data.encryptedIv.size() <= 128 &&
+        data.fallbackTitle is string && data.fallbackTitle.size() >= 1 && data.fallbackTitle.size() <= 120 &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGroupSettlement(data, settlementId, groupId) {
+      return data.id is string && data.id == settlementId && isValidId(data.id) &&
+        data.groupId is string && data.groupId == groupId && isValidId(data.groupId) &&
+        isValidMemberUids(data.groupMemberUids) &&
+        data.fromMemberId is string && isValidId(data.fromMemberId) &&
+        data.toMemberId is string && isValidId(data.toMemberId) &&
+        data.fromMemberId != data.toMemberId &&
+        data.amount is number && data.amount > 0 && data.amount <= 100000000 &&
+        isValidCurrency(data.currency) &&
+        data.fxRateToBase is number && data.fxRateToBase > 0 && data.fxRateToBase <= 100000 &&
+        data.baseAmount is number && data.baseAmount > 0 && data.baseAmount <= 1000000000 &&
+        data.method in ['upi_qr', 'razorpay_sim', 'stripe_sim', 'cash'] &&
+        data.status == 'completed' &&
+        data.transactionRef is string && data.transactionRef.size() >= 4 && data.transactionRef.size() <= 128 &&
+        (!('encryptedMemo' in data) || (data.encryptedMemo is string && data.encryptedMemo.size() <= 2048)) &&
+        (!('encryptedMemoIv' in data) || (data.encryptedMemoIv is string && data.encryptedMemoIv.size() <= 128)) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGroupInvite(data, inviteCode) {
+      return data.code is string && data.code == inviteCode && isValidId(data.code) &&
+        data.code.size() >= 6 && data.code.size() <= 64 &&
+        data.groupId is string && isValidId(data.groupId) &&
+        data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 100 &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['uid', 'displayName', 'email', 'defaultCurrency', 'themePreference', 'biometricEnabled', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'displayName', 'email', 'defaultCurrency', 'themePreference', 'biometricEnabled', 'pinHash', 'webauthnCredentialId', 'keyringBackup', 'notificationsEnabled', 'upiId', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'defaultCurrency', 'themePreference', 'biometricEnabled', 'pinHash', 'webauthnCredentialId', 'keyringBackup', 'notificationsEnabled', 'upiId', 'updatedAt']);
+      allow delete: if false;
+
+      match /alerts/{alertId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(alertId);
+        allow list: if isOwner(userId) && isValidId(userId);
+        allow create: if isVerifiedUser() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(alertId) &&
+          incoming().keys().hasAll(['id', 'userId', 'groupId', 'alertType', 'title', 'message', 'read', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'userId', 'groupId', 'alertType', 'title', 'message', 'read', 'createdAt', 'updatedAt']) &&
+          isValidUserAlert(incoming(), alertId, userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(alertId) &&
+          isValidUserAlert(incoming(), alertId, userId) &&
+          incoming().id == existing().id &&
+          incoming().userId == existing().userId &&
+          incoming().groupId == existing().groupId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(alertId);
+      }
+    }
+
+    match /invites/{inviteCode} {
+      allow get: if isSignedIn() && isValidId(inviteCode);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(inviteCode) &&
+        incoming().keys().hasAll(['code', 'groupId', 'groupName', 'createdBy', 'createdAt']) &&
+        incoming().keys().hasOnly(['code', 'groupId', 'groupName', 'createdBy', 'createdAt']) &&
+        isValidGroupInvite(incoming(), inviteCode) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        isGroupMemberAfter(incoming().groupId);
+      allow update: if false;
+      allow delete: if isVerifiedUser() &&
+        isValidId(inviteCode) &&
+        existing().createdBy == request.auth.uid;
+    }
+
+    match /groups/{groupId} {
+      allow get: if isSignedIn() && isValidId(groupId) && request.auth.uid in existing().memberUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isVerifiedUser() &&
+        isValidId(groupId) &&
+        incoming().keys().hasAll(['id', 'ownerId', 'memberUids', 'kind', 'name', 'baseCurrency', 'budgetLimit', 'inviteCode', 'keyFingerprint', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['id', 'ownerId', 'memberUids', 'kind', 'name', 'encryptedMeta', 'encryptedMetaIv', 'baseCurrency', 'budgetLimit', 'inviteCode', 'keyFingerprint', 'createdAt', 'updatedAt']) &&
+        isValidGroup(incoming(), groupId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().memberUids.size() == 1 &&
+        incoming().memberUids[0] == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(groupId) &&
+        isValidGroup(incoming(), groupId) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().inviteCode == existing().inviteCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            existing().ownerId == request.auth.uid &&
+            (request.auth.uid in incoming().memberUids) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'kind', 'encryptedMeta', 'encryptedMetaIv', 'baseCurrency', 'budgetLimit', 'memberUids', 'keyFingerprint', 'updatedAt'])
+          ) ||
+          (
+            !(request.auth.uid in existing().memberUids) &&
+            (request.auth.uid in incoming().memberUids) &&
+            incoming().memberUids.hasAll(existing().memberUids) &&
+            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+            exists(/databases/$(database)/documents/invites/$(existing().inviteCode))
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(groupId) && existing().ownerId == request.auth.uid;
+
+      match /members/{memberId} {
+        allow get: if isSignedIn() && isValidId(groupId) && isValidId(memberId) && isGroupMember(groupId);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.groupMemberUids;
+        allow create: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(memberId) &&
+          incoming().keys().hasAll(['id', 'groupId', 'groupMemberUids', 'uid', 'role', 'displayName', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'groupId', 'groupMemberUids', 'uid', 'role', 'displayName', 'encryptedProfile', 'encryptedProfileIv', 'upiId', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidGroupMember(incoming(), memberId, groupId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isGroupMemberAfter(groupId);
+        allow update: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(memberId) &&
+          isValidGroupMember(incoming(), memberId, groupId) &&
+          incoming().id == existing().id &&
+          incoming().groupId == existing().groupId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isGroupMember(groupId) &&
+          (
+            (
+              (isGroupOwner(groupId) || existing().uid == request.auth.uid || existing().createdBy == request.auth.uid) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'encryptedProfile', 'encryptedProfileIv', 'upiId', 'groupMemberUids', 'uid', 'role', 'updatedAt'])
+            ) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['groupMemberUids', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(memberId) &&
+          isGroupOwner(groupId) &&
+          existing().role != 'owner';
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isSignedIn() && isValidId(groupId) && isValidId(expenseId) && isGroupMember(groupId);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.groupMemberUids;
+        allow create: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(expenseId) &&
+          incoming().keys().hasAll(['id', 'groupId', 'groupMemberUids', 'amount', 'currency', 'fxRateToBase', 'baseAmount', 'paidByMemberId', 'splitType', 'splits', 'category', 'expenseDate', 'encryptedPayload', 'encryptedIv', 'fallbackTitle', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'groupId', 'groupMemberUids', 'amount', 'currency', 'fxRateToBase', 'baseAmount', 'paidByMemberId', 'splitType', 'splits', 'category', 'expenseDate', 'encryptedPayload', 'encryptedIv', 'fallbackTitle', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidGroupExpense(incoming(), expenseId, groupId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isGroupMemberAfter(groupId);
+        allow update: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(expenseId) &&
+          isValidGroupExpense(incoming(), expenseId, groupId) &&
+          incoming().id == existing().id &&
+          incoming().groupId == existing().groupId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isGroupMember(groupId) &&
+          (
+            (
+              (existing().createdBy == request.auth.uid || isGroupOwner(groupId)) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'currency', 'fxRateToBase', 'baseAmount', 'paidByMemberId', 'splitType', 'splits', 'category', 'expenseDate', 'encryptedPayload', 'encryptedIv', 'fallbackTitle', 'groupMemberUids', 'updatedAt'])
+            ) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['groupMemberUids', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(expenseId) &&
+          isGroupMember(groupId) &&
+          (existing().createdBy == request.auth.uid || isGroupOwner(groupId));
+      }
+
+      match /settlements/{settlementId} {
+        allow get: if isSignedIn() && isValidId(groupId) && isValidId(settlementId) && isGroupMember(groupId);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.groupMemberUids;
+        allow create: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(settlementId) &&
+          incoming().keys().hasAll(['id', 'groupId', 'groupMemberUids', 'fromMemberId', 'toMemberId', 'amount', 'currency', 'fxRateToBase', 'baseAmount', 'method', 'status', 'transactionRef', 'createdBy', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'groupId', 'groupMemberUids', 'fromMemberId', 'toMemberId', 'amount', 'currency', 'fxRateToBase', 'baseAmount', 'method', 'status', 'transactionRef', 'encryptedMemo', 'encryptedMemoIv', 'createdBy', 'createdAt']) &&
+          isValidGroupSettlement(incoming(), settlementId, groupId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          isGroupMemberAfter(groupId);
+        allow update: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(settlementId) &&
+          isValidGroupSettlement(incoming(), settlementId, groupId) &&
+          incoming().id == existing().id &&
+          incoming().groupId == existing().groupId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['groupMemberUids']) &&
+          isGroupMember(groupId);
+        allow delete: if false;
+      }
+    }
+  }
+}
