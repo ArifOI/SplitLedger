@@ -22,15 +22,31 @@
           "minLength": 3,
           "maxLength": 160
         },
+        "photoUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 65536
+        },
         "defaultCurrency": {
           "type": "string",
           "enum": ["INR", "USD", "EUR", "GBP", "JPY", "AED", "THB", "SGD"]
+        },
+        "groupCurrencies": {
+          "type": "object",
+          "description": "Per-group display currency overrides keyed by groupId."
+        },
+        "pinnedGroupIds": {
+          "type": "array",
+          "description": "Ordered list of pinned/favourited group and non-group IDs (max 100)."
         },
         "themePreference": {
           "type": "string",
           "enum": ["system", "light", "dark"]
         },
         "biometricEnabled": {
+          "type": "boolean"
+        },
+        "expenseBiometricEnabled": {
           "type": "boolean"
         },
         "pinHash": {
@@ -55,6 +71,29 @@
           "type": "string",
           "minLength": 0,
           "maxLength": 100
+        },
+        "phoneNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20,
+          "pattern": "^(\\+[0-9]{8,15})?$"
+        },
+        "phoneHash": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{0,64}$"
+        },
+        "country": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "onboardingCompleted": {
+          "type": "boolean"
+        },
+        "tutorialSeen": {
+          "type": "boolean"
         },
         "createdAt": {
           "type": "string",
@@ -84,18 +123,36 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "ownerDisplayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "peerDisplayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
         "memberUids": {
           "type": "array",
           "description": "Bounded list of Firebase UIDs belonging to this group (max 25)."
         },
         "kind": {
           "type": "string",
-          "enum": ["trip", "household"]
+          "enum": ["trip", "household", "direct"]
         },
         "name": {
           "type": "string",
           "minLength": 1,
           "maxLength": 100
+        },
+        "tripDate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "archived": {
+          "type": "boolean"
         },
         "encryptedMeta": {
           "type": "string",
@@ -122,7 +179,7 @@
         },
         "keyFingerprint": {
           "type": "string",
-          "minLength": 1,
+          "minLength": 0,
           "maxLength": 128
         },
         "createdAt": {
@@ -134,7 +191,7 @@
           "format": "date-time"
         }
       },
-      "required": ["id", "ownerId", "memberUids", "kind", "name", "baseCurrency", "budgetLimit", "inviteCode", "keyFingerprint", "createdAt", "updatedAt"]
+      "required": ["id", "ownerId", "memberUids", "kind", "name", "baseCurrency", "budgetLimit", "inviteCode", "createdAt", "updatedAt"]
     },
     "GroupMember": {
       "title": "GroupMember",
@@ -257,14 +314,29 @@
           "minLength": 8,
           "maxLength": 32
         },
-        "encryptedPayload": {
+        "title": {
           "type": "string",
           "minLength": 1,
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "merchant": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "encryptedPayload": {
+          "type": "string",
+          "minLength": 0,
           "maxLength": 8192
         },
         "encryptedIv": {
           "type": "string",
-          "minLength": 1,
+          "minLength": 0,
           "maxLength": 128
         },
         "fallbackTitle": {
@@ -287,11 +359,11 @@
           "format": "date-time"
         }
       },
-      "required": ["id", "groupId", "groupMemberUids", "amount", "currency", "fxRateToBase", "baseAmount", "paidByMemberId", "splitType", "splits", "category", "expenseDate", "encryptedPayload", "encryptedIv", "fallbackTitle", "createdBy", "createdAt", "updatedAt"]
+      "required": ["id", "groupId", "groupMemberUids", "amount", "currency", "fxRateToBase", "baseAmount", "paidByMemberId", "splitType", "splits", "category", "expenseDate", "fallbackTitle", "createdBy", "createdAt", "updatedAt"]
     },
     "GroupSettlement": {
       "title": "GroupSettlement",
-      "description": "Immutable debt settlement recorded via UPI QR, Razorpay/Stripe simulation, or cash.",
+      "description": "Immutable debt settlement recorded via UPI QR (legacy gateway values preserved for historical records).",
       "type": "object",
       "properties": {
         "id": {
@@ -346,6 +418,11 @@
           "type": "string",
           "minLength": 4,
           "maxLength": 128
+        },
+        "memo": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
         },
         "encryptedMemo": {
           "type": "string",
@@ -455,6 +532,99 @@
         }
       },
       "required": ["code", "groupId", "groupName", "createdBy", "createdAt"]
+    },
+    "GroupMessage": {
+      "title": "GroupMessage",
+      "description": "Permanent, non-deletable text message sent within a group or 1-to-1 non-group chat.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupMemberUids": {
+          "type": "array"
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "sentAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "groupId", "groupMemberUids", "senderUid", "senderName", "text", "sentAtMs", "createdAt"]
+    },
+    "PhoneRegistryEntry": {
+      "title": "PhoneRegistryEntry",
+      "description": "Unique SHA-256 phone-hash index for phone-number account discovery and duplicate prevention, storing only masked email hints and phone-keyed AES-GCM encrypted login email.",
+      "type": "object",
+      "properties": {
+        "phoneHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "maskedEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "encryptedEmail": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 512
+        },
+        "encryptedEmailIv": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 64
+        },
+        "authMethod": {
+          "type": "string",
+          "enum": ["google", "password"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["phoneHash", "uid", "maskedEmail", "encryptedEmail", "encryptedEmailIv", "authMethod", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -466,13 +636,17 @@
       "schema": { "$ref": "#/entities/UserAlert" },
       "description": "Pending debt reminders and group budget alerts."
     },
+    "/phoneRegistry/{phoneHash}": {
+      "schema": { "$ref": "#/entities/PhoneRegistryEntry" },
+      "description": "Single-get hashed phone discovery and uniqueness index (no list allowed; login email AES-GCM encrypted with phone-derived key)."
+    },
     "/groups/{groupId}": {
       "schema": { "$ref": "#/entities/ExpenseGroup" },
-      "description": "Shared trips and household groups."
+      "description": "Shared trips, household groups, and 1-to-1 non-group ledgers."
     },
     "/groups/{groupId}/members/{memberId}": {
       "schema": { "$ref": "#/entities/GroupMember" },
-      "description": "Participants belonging to a group."
+      "description": "Participants belonging to a group or 1-to-1 ledger."
     },
     "/groups/{groupId}/expenses/{expenseId}": {
       "schema": { "$ref": "#/entities/GroupExpense" },
@@ -482,9 +656,13 @@
       "schema": { "$ref": "#/entities/GroupSettlement" },
       "description": "Immutable debt settlement records."
     },
+    "/groups/{groupId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/GroupMessage" },
+      "description": "Permanent, non-deletable text chat messages for groups and 1-to-1 ledgers."
+    },
     "/invites/{inviteCode}": {
       "schema": { "$ref": "#/entities/GroupInvite" },
-      "description": "Single-get invite code lookup for joining shared groups."
+      "description": "Single-get invite code lookup for joining shared groups or 1-to-1 ledgers."
     }
   }
 }

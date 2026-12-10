@@ -5,40 +5,51 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const basePath = process.env.VITE_BASE_PATH || './';
   return {
+    base: basePath,
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: [
+          'paysplitr-dark.svg',
+          'paysplitr-light.svg',
+          'stormlabs-dark.png',
+          'stormlabs-light.png',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+        ],
         manifest: {
-          id: '/',
-          name: 'SplitLedger — Encrypted Shared Expenses',
-          short_name: 'SplitLedger',
+          id: './',
+          name: 'PaySplitr — Encrypted Shared Expenses',
+          short_name: 'PaySplitr',
           description: 'End-to-end encrypted, offline-ready PWA for splitting trip and household expenses in INR and global currencies.',
           theme_color: '#059669',
           background_color: '#090D16',
           display: 'standalone',
-          start_url: '/',
-          scope: '/',
+          start_url: './',
+          scope: './',
           orientation: 'any',
           categories: ['finance', 'travel', 'productivity'],
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: 'pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: 'pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: 'pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -48,6 +59,7 @@ export default defineConfig(() => {
       workbox: {
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+        navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -90,9 +102,46 @@ export default defineConfig(() => {
       '@': path.resolve(import.meta.dirname, '.'),
     },
   },
+  build: {
+    chunkSizeWarningLimit: 600,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          minSize: 20000,
+          groups: [
+            {
+              name: 'vendor-firebase-auth',
+              test: /node_modules\/(@?firebase\/auth)/,
+            },
+            {
+              name: 'vendor-firebase-firestore',
+              test: /node_modules\/(@?firebase\/firestore)/,
+            },
+            {
+              name: 'vendor-firebase-core',
+              test: /node_modules\/(@?firebase\/)/,
+            },
+            {
+              name: 'vendor-ui',
+              test: /node_modules\/(react|react-dom|motion|framer-motion|lucide-react)/,
+            },
+          ],
+        },
+      },
+    },
+  },
     server: {
       hmr: process.env.DISABLE_HMR !== 'true',
+      ws: process.env.DISABLE_HMR === 'true' ? (false as const) : undefined,
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      headers: {
+        'Permissions-Policy': 'publickey-credentials-create=(self), publickey-credentials-get=(self)',
+      },
+    },
+    preview: {
+      headers: {
+        'Permissions-Policy': 'publickey-credentials-create=(self), publickey-credentials-get=(self)',
+      },
     },
   };
 });

@@ -1,6 +1,1 @@
-{
-  "name": "SplitLedger",
-  "description": "End-to-end encrypted, offline-ready PWA for splitting trip and household expenses in INR and global currencies with real-time balances and UPI settlements.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
+{"name":"PaySplitr","description":"End-to-end encrypted, offline-ready PWA for splitting trip and household expenses in INR and global currencies with real-time balances and UPI settlements.","requestFramePermissions":[],"majorCapabilities":["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]}

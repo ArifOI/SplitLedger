@@ -13,21 +13,22 @@ export async function dispatchBrowserNotification(title: string, body: string): 
   if (Notification.permission !== 'granted') return false;
 
   try {
+    const iconUrl = `${(import.meta.env.BASE_URL || '/').replace(/\/?$/, '/')}pwa-192x192.png`;
     if ('serviceWorker' in navigator) {
       const reg = await navigator.serviceWorker.getRegistration();
       if (reg) {
         await reg.showNotification(title, {
           body,
-          icon: '/pwa-192x192.png',
-          badge: '/pwa-192x192.png',
-          tag: `splitledger-${Date.now()}`,
+          icon: iconUrl,
+          badge: iconUrl,
+          tag: `paysplitr-${Date.now()}`,
         });
         return true;
       }
     }
     new Notification(title, {
       body,
-      icon: '/pwa-192x192.png',
+      icon: iconUrl,
     });
     return true;
   } catch {

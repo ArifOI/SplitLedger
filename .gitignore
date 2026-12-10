@@ -1,8 +1,14 @@
 node_modules/
 build/
 dist/
+dev-dist/
 coverage/
+.aistudio/
+.antigravity/
+.agents/
+.vscode/
 .DS_Store
 *.log
 .env*
 !.env.example
+

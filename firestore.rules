@@ -45,6 +45,12 @@ service cloud.firestore {
         arr[0].size() <= 128;
     }
 
+    function isValidPinnedGroupIds(arr) {
+      return arr is list &&
+        arr.size() <= 100 &&
+        (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= 128));
+    }
+
     function isGroupMember(groupId) {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/groups/$(groupId)) &&
@@ -68,14 +74,23 @@ service cloud.firestore {
       return data.uid is string && data.uid == userId && isValidId(data.uid) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 65536)) &&
         isValidCurrency(data.defaultCurrency) &&
+        (!('groupCurrencies' in data) || (data.groupCurrencies is map && data.groupCurrencies.keys().size() <= 100)) &&
+        (!('pinnedGroupIds' in data) || isValidPinnedGroupIds(data.pinnedGroupIds)) &&
         data.themePreference in ['system', 'light', 'dark'] &&
         data.biometricEnabled is bool &&
+        (!('expenseBiometricEnabled' in data) || data.expenseBiometricEnabled is bool) &&
         data.notificationsEnabled is bool &&
         (!('pinHash' in data) || (data.pinHash is string && data.pinHash.size() <= 128)) &&
         (!('webauthnCredentialId' in data) || (data.webauthnCredentialId is string && data.webauthnCredentialId.size() <= 512)) &&
         (!('keyringBackup' in data) || (data.keyringBackup is string && data.keyringBackup.size() <= 16384)) &&
         (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 100)) &&
+        (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 20 && data.phoneNumber.matches('^(\\+[0-9]{8,15})?$'))) &&
+        (!('phoneHash' in data) || (data.phoneHash is string && data.phoneHash.size() <= 64 && data.phoneHash.matches('^[a-f0-9]{0,64}$'))) &&
+        (!('country' in data) || (data.country is string && data.country.size() <= 80)) &&
+        (!('onboardingCompleted' in data) || data.onboardingCompleted is bool) &&
+        (!('tutorialSeen' in data) || data.tutorialSeen is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -95,15 +110,19 @@ service cloud.firestore {
     function isValidGroup(data, groupId) {
       return data.id is string && data.id == groupId && isValidId(data.id) &&
         data.ownerId is string && isValidId(data.ownerId) &&
+        (!('ownerDisplayName' in data) || (data.ownerDisplayName is string && data.ownerDisplayName.size() <= 80)) &&
+        (!('peerDisplayName' in data) || (data.peerDisplayName is string && data.peerDisplayName.size() <= 80)) &&
         isValidMemberUids(data.memberUids) &&
-        data.kind in ['trip', 'household'] &&
+        data.kind in ['trip', 'household', 'direct'] &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        (!('tripDate' in data) || (data.tripDate is string && data.tripDate.size() <= 40)) &&
+        (!('archived' in data) || data.archived is bool) &&
         (!('encryptedMeta' in data) || (data.encryptedMeta is string && data.encryptedMeta.size() <= 4096)) &&
         (!('encryptedMetaIv' in data) || (data.encryptedMetaIv is string && data.encryptedMetaIv.size() <= 128)) &&
         isValidCurrency(data.baseCurrency) &&
         data.budgetLimit is number && data.budgetLimit >= 0 && data.budgetLimit <= 1000000000 &&
         data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 64 && isValidId(data.inviteCode) &&
-        data.keyFingerprint is string && data.keyFingerprint.size() >= 1 && data.keyFingerprint.size() <= 128 &&
+        (!('keyFingerprint' in data) || (data.keyFingerprint is string && data.keyFingerprint.size() <= 128)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -136,8 +155,11 @@ service cloud.firestore {
         data.splits is map && data.splits.keys().size() >= 1 && data.splits.keys().size() <= 25 &&
         data.category in ['stay', 'food', 'transport', 'utilities', 'groceries', 'activities', 'shopping', 'other'] &&
         data.expenseDate is string && data.expenseDate.size() >= 8 && data.expenseDate.size() <= 32 &&
-        data.encryptedPayload is string && data.encryptedPayload.size() >= 1 && data.encryptedPayload.size() <= 8192 &&
-        data.encryptedIv is string && data.encryptedIv.size() >= 1 && data.encryptedIv.size() <= 128 &&
+        (!('title' in data) || (data.title is string && data.title.size() >= 1 && data.title.size() <= 120)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000)) &&
+        (!('merchant' in data) || (data.merchant is string && data.merchant.size() <= 120)) &&
+        (!('encryptedPayload' in data) || (data.encryptedPayload is string && data.encryptedPayload.size() <= 8192)) &&
+        (!('encryptedIv' in data) || (data.encryptedIv is string && data.encryptedIv.size() <= 128)) &&
         data.fallbackTitle is string && data.fallbackTitle.size() >= 1 && data.fallbackTitle.size() <= 120 &&
         data.createdBy is string && isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
@@ -158,6 +180,7 @@ service cloud.firestore {
         data.method in ['upi_qr', 'razorpay_sim', 'stripe_sim', 'cash'] &&
         data.status == 'completed' &&
         data.transactionRef is string && data.transactionRef.size() >= 4 && data.transactionRef.size() <= 128 &&
+        (!('memo' in data) || (data.memo is string && data.memo.size() <= 300)) &&
         (!('encryptedMemo' in data) || (data.encryptedMemo is string && data.encryptedMemo.size() <= 2048)) &&
         (!('encryptedMemoIv' in data) || (data.encryptedMemoIv is string && data.encryptedMemoIv.size() <= 128)) &&
         data.createdBy is string && isValidId(data.createdBy) &&
@@ -173,6 +196,29 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidGroupMessage(data, messageId, groupId) {
+      return data.id is string && data.id == messageId && isValidId(data.id) &&
+        data.groupId is string && data.groupId == groupId && isValidId(data.groupId) &&
+        isValidMemberUids(data.groupMemberUids) &&
+        data.senderUid is string && isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+        data.sentAtMs is number && data.sentAtMs > 0 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPhoneRegistry(data, phoneHash) {
+      return data.phoneHash is string && data.phoneHash == phoneHash &&
+        data.phoneHash.size() == 64 && data.phoneHash.matches('^[a-f0-9]{64}$') &&
+        data.uid is string && isValidId(data.uid) &&
+        data.maskedEmail is string && data.maskedEmail.size() >= 3 && data.maskedEmail.size() <= 160 &&
+        data.encryptedEmail is string && data.encryptedEmail.size() >= 16 && data.encryptedEmail.size() <= 512 &&
+        data.encryptedEmailIv is string && data.encryptedEmailIv.size() >= 12 && data.encryptedEmailIv.size() <= 64 &&
+        data.authMethod in ['google', 'password'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /users/{userId} {
@@ -182,7 +228,7 @@ service cloud.firestore {
         isOwner(userId) &&
         isValidId(userId) &&
         incoming().keys().hasAll(['uid', 'displayName', 'email', 'defaultCurrency', 'themePreference', 'biometricEnabled', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['uid', 'displayName', 'email', 'defaultCurrency', 'themePreference', 'biometricEnabled', 'pinHash', 'webauthnCredentialId', 'keyringBackup', 'notificationsEnabled', 'upiId', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'displayName', 'email', 'photoUrl', 'defaultCurrency', 'groupCurrencies', 'pinnedGroupIds', 'themePreference', 'biometricEnabled', 'expenseBiometricEnabled', 'pinHash', 'webauthnCredentialId', 'keyringBackup', 'notificationsEnabled', 'upiId', 'phoneNumber', 'phoneHash', 'country', 'onboardingCompleted', 'tutorialSeen', 'createdAt', 'updatedAt']) &&
         isValidUserProfile(incoming(), userId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
@@ -193,7 +239,7 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'defaultCurrency', 'themePreference', 'biometricEnabled', 'pinHash', 'webauthnCredentialId', 'keyringBackup', 'notificationsEnabled', 'upiId', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'defaultCurrency', 'groupCurrencies', 'pinnedGroupIds', 'themePreference', 'biometricEnabled', 'expenseBiometricEnabled', 'pinHash', 'webauthnCredentialId', 'keyringBackup', 'notificationsEnabled', 'upiId', 'phoneNumber', 'phoneHash', 'country', 'onboardingCompleted', 'tutorialSeen', 'updatedAt']);
       allow delete: if false;
 
       match /alerts/{alertId} {
@@ -223,6 +269,31 @@ service cloud.firestore {
       }
     }
 
+    match /phoneRegistry/{phoneHash} {
+      allow get: if isSignedIn() && isValidId(phoneHash) && phoneHash.size() == 64 && phoneHash.matches('^[a-f0-9]{64}$');
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(phoneHash) &&
+        incoming().keys().hasAll(['phoneHash', 'uid', 'maskedEmail', 'encryptedEmail', 'encryptedEmailIv', 'authMethod', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['phoneHash', 'uid', 'maskedEmail', 'encryptedEmail', 'encryptedEmailIv', 'authMethod', 'createdAt', 'updatedAt']) &&
+        isValidPhoneRegistry(incoming(), phoneHash) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(phoneHash) &&
+        isValidPhoneRegistry(incoming(), phoneHash) &&
+        existing().uid == request.auth.uid &&
+        incoming().uid == existing().uid &&
+        incoming().phoneHash == existing().phoneHash &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['maskedEmail', 'encryptedEmail', 'encryptedEmailIv', 'authMethod', 'updatedAt']);
+      allow delete: if isVerifiedUser() &&
+        isValidId(phoneHash) &&
+        existing().uid == request.auth.uid;
+    }
+
     match /invites/{inviteCode} {
       allow get: if isSignedIn() && isValidId(inviteCode);
       allow list: if false;
@@ -245,8 +316,8 @@ service cloud.firestore {
       allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
       allow create: if isVerifiedUser() &&
         isValidId(groupId) &&
-        incoming().keys().hasAll(['id', 'ownerId', 'memberUids', 'kind', 'name', 'baseCurrency', 'budgetLimit', 'inviteCode', 'keyFingerprint', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['id', 'ownerId', 'memberUids', 'kind', 'name', 'encryptedMeta', 'encryptedMetaIv', 'baseCurrency', 'budgetLimit', 'inviteCode', 'keyFingerprint', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasAll(['id', 'ownerId', 'memberUids', 'kind', 'name', 'baseCurrency', 'budgetLimit', 'inviteCode', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['id', 'ownerId', 'ownerDisplayName', 'peerDisplayName', 'memberUids', 'kind', 'name', 'tripDate', 'archived', 'encryptedMeta', 'encryptedMetaIv', 'baseCurrency', 'budgetLimit', 'inviteCode', 'keyFingerprint', 'createdAt', 'updatedAt']) &&
         isValidGroup(incoming(), groupId) &&
         incoming().ownerId == request.auth.uid &&
         incoming().memberUids.size() == 1 &&
@@ -265,15 +336,21 @@ service cloud.firestore {
           (
             existing().ownerId == request.auth.uid &&
             (request.auth.uid in incoming().memberUids) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'kind', 'encryptedMeta', 'encryptedMetaIv', 'baseCurrency', 'budgetLimit', 'memberUids', 'keyFingerprint', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'ownerDisplayName', 'peerDisplayName', 'kind', 'tripDate', 'archived', 'encryptedMeta', 'encryptedMetaIv', 'baseCurrency', 'budgetLimit', 'memberUids', 'keyFingerprint', 'updatedAt'])
           ) ||
           (
             !(request.auth.uid in existing().memberUids) &&
             (request.auth.uid in incoming().memberUids) &&
             incoming().memberUids.hasAll(existing().memberUids) &&
             incoming().memberUids.size() == existing().memberUids.size() + 1 &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'peerDisplayName', 'updatedAt']) &&
             exists(/databases/$(database)/documents/invites/$(existing().inviteCode))
+          ) ||
+          (
+            (request.auth.uid in existing().memberUids) &&
+            existing().kind == 'direct' &&
+            existing().ownerId != request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['peerDisplayName', 'updatedAt'])
           )
         );
       allow delete: if isVerifiedUser() && isValidId(groupId) && existing().ownerId == request.auth.uid;
@@ -313,8 +390,7 @@ service cloud.firestore {
         allow delete: if isVerifiedUser() &&
           isValidId(groupId) &&
           isValidId(memberId) &&
-          isGroupOwner(groupId) &&
-          existing().role != 'owner';
+          isGroupOwner(groupId);
       }
 
       match /expenses/{expenseId} {
@@ -323,8 +399,8 @@ service cloud.firestore {
         allow create: if isVerifiedUser() &&
           isValidId(groupId) &&
           isValidId(expenseId) &&
-          incoming().keys().hasAll(['id', 'groupId', 'groupMemberUids', 'amount', 'currency', 'fxRateToBase', 'baseAmount', 'paidByMemberId', 'splitType', 'splits', 'category', 'expenseDate', 'encryptedPayload', 'encryptedIv', 'fallbackTitle', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['id', 'groupId', 'groupMemberUids', 'amount', 'currency', 'fxRateToBase', 'baseAmount', 'paidByMemberId', 'splitType', 'splits', 'category', 'expenseDate', 'encryptedPayload', 'encryptedIv', 'fallbackTitle', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasAll(['id', 'groupId', 'groupMemberUids', 'amount', 'currency', 'fxRateToBase', 'baseAmount', 'paidByMemberId', 'splitType', 'splits', 'category', 'expenseDate', 'fallbackTitle', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'groupId', 'groupMemberUids', 'amount', 'currency', 'fxRateToBase', 'baseAmount', 'paidByMemberId', 'splitType', 'splits', 'category', 'expenseDate', 'title', 'notes', 'merchant', 'encryptedPayload', 'encryptedIv', 'fallbackTitle', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidGroupExpense(incoming(), expenseId, groupId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().createdAt == request.time &&
@@ -343,7 +419,7 @@ service cloud.firestore {
           (
             (
               (existing().createdBy == request.auth.uid || isGroupOwner(groupId)) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'currency', 'fxRateToBase', 'baseAmount', 'paidByMemberId', 'splitType', 'splits', 'category', 'expenseDate', 'encryptedPayload', 'encryptedIv', 'fallbackTitle', 'groupMemberUids', 'updatedAt'])
+              incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'currency', 'fxRateToBase', 'baseAmount', 'paidByMemberId', 'splitType', 'splits', 'category', 'expenseDate', 'title', 'notes', 'merchant', 'encryptedPayload', 'encryptedIv', 'fallbackTitle', 'groupMemberUids', 'updatedAt'])
             ) ||
             (
               incoming().diff(existing()).affectedKeys().hasOnly(['groupMemberUids', 'updatedAt'])
@@ -363,7 +439,7 @@ service cloud.firestore {
           isValidId(groupId) &&
           isValidId(settlementId) &&
           incoming().keys().hasAll(['id', 'groupId', 'groupMemberUids', 'fromMemberId', 'toMemberId', 'amount', 'currency', 'fxRateToBase', 'baseAmount', 'method', 'status', 'transactionRef', 'createdBy', 'createdAt']) &&
-          incoming().keys().hasOnly(['id', 'groupId', 'groupMemberUids', 'fromMemberId', 'toMemberId', 'amount', 'currency', 'fxRateToBase', 'baseAmount', 'method', 'status', 'transactionRef', 'encryptedMemo', 'encryptedMemoIv', 'createdBy', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'groupId', 'groupMemberUids', 'fromMemberId', 'toMemberId', 'amount', 'currency', 'fxRateToBase', 'baseAmount', 'method', 'status', 'transactionRef', 'memo', 'encryptedMemo', 'encryptedMemoIv', 'createdBy', 'createdAt']) &&
           isValidGroupSettlement(incoming(), settlementId, groupId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().createdAt == request.time &&
@@ -378,7 +454,42 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['groupMemberUids']) &&
           isGroupMember(groupId);
-        allow delete: if false;
+        allow delete: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(settlementId) &&
+          isGroupOwner(groupId);
+      }
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(groupId) && isValidId(messageId) && isGroupMember(groupId);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.groupMemberUids;
+        allow create: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(messageId) &&
+          incoming().keys().hasAll(['id', 'groupId', 'groupMemberUids', 'senderUid', 'senderName', 'text', 'sentAtMs', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'groupId', 'groupMemberUids', 'senderUid', 'senderName', 'text', 'sentAtMs', 'createdAt']) &&
+          isValidGroupMessage(incoming(), messageId, groupId) &&
+          incoming().senderUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          isGroupMember(groupId);
+        allow update: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(messageId) &&
+          isValidGroupMessage(incoming(), messageId, groupId) &&
+          incoming().id == existing().id &&
+          incoming().groupId == existing().groupId &&
+          incoming().senderUid == existing().senderUid &&
+          incoming().senderName == existing().senderName &&
+          incoming().text == existing().text &&
+          incoming().sentAtMs == existing().sentAtMs &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['groupMemberUids']) &&
+          isGroupMember(groupId);
+        allow delete: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(messageId) &&
+          isGroupOwner(groupId) &&
+          !existsAfter(/databases/$(database)/documents/groups/$(groupId));
       }
     }
   }

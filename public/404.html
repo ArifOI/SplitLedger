@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>PaySplitr — Redirecting...</title>
+    <script>
+      (function () {
+        var l = window.location;
+        var inviteMatch = l.pathname.match(/\/invite\/([A-Za-z0-9_-]{4,64})\/?$/);
+        if (inviteMatch && inviteMatch[1]) {
+          var basePath = l.pathname.slice(0, l.pathname.indexOf('/invite/')) || '/';
+          if (!basePath.endsWith('/')) basePath += '/';
+          var params = new URLSearchParams(l.search);
+          params.set('invite', inviteMatch[1]);
+          l.replace(l.origin + basePath + '?' + params.toString() + l.hash);
+          return;
+        }
+        var segments = l.pathname.split('/').filter(Boolean);
+        var fallbackBase = segments.length > 1 ? '/' + segments[0] + '/' : '/';
+        l.replace(l.origin + fallbackBase + l.search + l.hash);
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>

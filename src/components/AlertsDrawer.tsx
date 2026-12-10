@@ -26,10 +26,10 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
       aria-modal="true"
       aria-labelledby="alerts-drawer-title"
     >
-      <div className="w-full max-w-md h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl">
+      <div className="w-full max-w-md h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl text-slate-900 dark:text-slate-100">
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <Bell className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+            <Bell className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
             <h2 id="alerts-drawer-title" className="font-display text-base font-semibold text-slate-900 dark:text-white">
               Alerts &amp; Debt Reminders
             </h2>
@@ -37,7 +37,7 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             aria-label="Close alerts drawer"
           >
             <X className="w-5 h-5" />
@@ -50,7 +50,7 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
             onClick={onSendDebtReminder}
             className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-2 cursor-pointer"
           >
-            <Send className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            <Send className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
             <span>Dispatch Pending Debt Push Reminder</span>
           </button>
         </div>

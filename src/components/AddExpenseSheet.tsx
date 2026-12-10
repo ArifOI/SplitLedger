@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { X, Lock, RefreshCw } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { X, Cloud, RefreshCw, Fingerprint } from 'lucide-react';
 import {
   CurrencyCode,
   DecryptedExpense,
@@ -8,6 +8,7 @@ import {
   SplitType,
 } from '../types';
 import { CATEGORY_LABELS, CURRENCY_LIST, formatMoney, getFxRate } from '../lib/currency';
+import { CustomSelect } from './CustomSelect';
 
 interface AddExpenseSheetProps {
   open: boolean;
@@ -16,6 +17,7 @@ interface AddExpenseSheetProps {
   members: GroupMember[];
   currentUserMemberId: string;
   editingExpense?: DecryptedExpense | null;
+  requireBiometricForNew?: boolean;
   onSubmit: (payload: {
     id?: string;
     title: string;
@@ -29,7 +31,7 @@ interface AddExpenseSheetProps {
     category: ExpenseCategory;
     expenseDate: string;
     notes: string;
-  }) => Promise<void>;
+  }) => Promise<boolean | void>;
 }
 
 export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
@@ -39,6 +41,7 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
   members,
   currentUserMemberId,
   editingExpense,
+  requireBiometricForNew = false,
   onSubmit,
 }) => {
   const [title, setTitle] = useState('');
@@ -55,8 +58,22 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const wasOpenRef = useRef(false);
+  const lastEditingIdRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      lastEditingIdRef.current = null;
+      return;
+    }
+    const nextEditId = editingExpense?.id ?? null;
+    if (wasOpenRef.current && lastEditingIdRef.current === nextEditId) {
+      return;
+    }
+    wasOpenRef.current = true;
+    lastEditingIdRef.current = nextEditId;
+
     setError(null);
     if (editingExpense) {
       setTitle(editingExpense.title);
@@ -121,16 +138,40 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
         if (val > 0) result[m.id] = Number(val.toFixed(2));
       }
     } else if (splitType === 'percent') {
+      let totalPct = 0;
+      const orderedIds: string[] = [];
       for (const m of members) {
         const pct = Number(customValues[m.id] || 0);
-        if (pct > 0) result[m.id] = Number(((amount * pct) / 100).toFixed(2));
+        if (pct > 0) {
+          totalPct += pct;
+          orderedIds.push(m.id);
+          result[m.id] = Number(((amount * pct) / 100).toFixed(2));
+        }
+      }
+      if (orderedIds.length > 0 && Math.abs(totalPct - 100) <= 0.05) {
+        const currentSum = orderedIds.reduce((s, id) => s + result[id], 0);
+        const diff = Number((amount - currentSum).toFixed(2));
+        if (diff !== 0 && Math.abs(diff) <= 0.1) {
+          result[orderedIds[0]] = Number((result[orderedIds[0]] + diff).toFixed(2));
+        }
       }
     } else if (splitType === 'shares') {
       const totalShares = members.reduce((sum, m) => sum + Math.max(0, Number(customValues[m.id] || 0)), 0);
       if (totalShares > 0) {
+        const orderedIds: string[] = [];
         for (const m of members) {
           const s = Math.max(0, Number(customValues[m.id] || 0));
-          if (s > 0) result[m.id] = Number(((amount * s) / totalShares).toFixed(2));
+          if (s > 0) {
+            orderedIds.push(m.id);
+            result[m.id] = Number(((amount * s) / totalShares).toFixed(2));
+          }
+        }
+        if (orderedIds.length > 0) {
+          const currentSum = orderedIds.reduce((s, id) => s + result[id], 0);
+          const diff = Number((amount - currentSum).toFixed(2));
+          if (diff !== 0 && Math.abs(diff) <= 0.2) {
+            result[orderedIds[0]] = Number((result[orderedIds[0]] + diff).toFixed(2));
+          }
         }
       }
     }
@@ -159,6 +200,10 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
       setError('Enter a valid amount greater than zero.');
       return;
     }
+    if (baseAmount <= 0) {
+      setError(`Converted amount in ${groupCurrency} must be at least 0.01.`);
+      return;
+    }
     if (!paidBy) {
       setError('Select who paid for this expense.');
       return;
@@ -174,7 +219,7 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
 
     setSaving(true);
     try {
-      await onSubmit({
+      const saved = await onSubmit({
         id: editingExpense?.id,
         title: title.trim(),
         amount,
@@ -188,15 +233,32 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
         expenseDate,
         notes: notes.trim(),
       });
-      onClose();
+      if (saved !== false) {
+        onClose();
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save encrypted expense.');
+      setError(err instanceof Error ? err.message : 'Unable to save expense.');
     } finally {
       setSaving(false);
     }
   };
 
   if (!open) return null;
+
+  const currencyOptions = CURRENCY_LIST.map((c) => ({
+    value: c.code,
+    label: `${c.code} (${c.symbol}) — ${c.name}`,
+  }));
+
+  const memberOptions = members.map((m) => ({
+    value: m.id,
+    label: m.displayName,
+  }));
+
+  const categoryOptions = Object.entries(CATEGORY_LABELS).map(([val, label]) => ({
+    value: val,
+    label,
+  }));
 
   return (
     <div
@@ -205,23 +267,23 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
       aria-modal="true"
       aria-labelledby="expense-sheet-title"
     >
-      <div className="w-full sm:max-w-xl max-h-[92vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+      <div className="w-full sm:max-w-xl max-h-[92vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100">
         <div className="px-5 pt-3 pb-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
           <div className="flex items-center justify-between gap-4">
             <div>
               <h2 id="expense-sheet-title" className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-                {editingExpense ? 'Edit Encrypted Expense' : 'Add Shared Expense'}
+                {editingExpense ? 'Edit Expense' : 'Add Shared Expense'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5">
-                <Lock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>AES-256-GCM encrypted before sync</span>
+                <Cloud className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                <span>Synced across all your devices · Works offline</span>
               </p>
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               aria-label="Close expense dialog"
             >
               <X className="w-5 h-5" />
@@ -248,7 +310,7 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="e.g., Dinner at Thalassa or Shinkansen tickets"
-                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
                 required
               />
             </div>
@@ -262,7 +324,7 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
                 type="date"
                 value={expenseDate}
                 onChange={(e) => setExpenseDate(e.target.value)}
-                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
                 required
               />
             </div>
@@ -273,18 +335,12 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
               <label htmlFor="exp-currency" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                 Expense Currency
               </label>
-              <select
+              <CustomSelect
                 id="exp-currency"
                 value={currency}
-                onChange={(e) => handleCurrencyChange(e.target.value as CurrencyCode)}
-                className="w-full min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              >
-                {CURRENCY_LIST.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.code} ({c.symbol}) — {c.name}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => handleCurrencyChange(v as CurrencyCode)}
+                options={currencyOptions}
+              />
             </div>
 
             <div className="sm:col-span-7">
@@ -299,7 +355,7 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
                 value={amountStr}
                 onChange={(e) => setAmountStr(e.target.value)}
                 placeholder="0.00"
-                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-base font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-mono text-base font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
                 required
               />
             </div>
@@ -308,12 +364,12 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
           {currency !== groupCurrency && (
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-                <RefreshCw className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <RefreshCw className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
                 <span>1 {currency} =</span>
                 <input
                   type="number"
-                  step="0.0001"
-                  min="0.0001"
+                  step="any"
+                  min="0.000001"
                   value={fxRateStr}
                   onChange={(e) => setFxRateStr(e.target.value)}
                   className="w-24 px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-xs text-slate-900 dark:text-white"
@@ -332,36 +388,24 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
               <label htmlFor="exp-payer" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                 Paid By
               </label>
-              <select
+              <CustomSelect
                 id="exp-payer"
                 value={paidBy}
-                onChange={(e) => setPaidBy(e.target.value)}
-                className="w-full min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              >
-                {members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.displayName}
-                  </option>
-                ))}
-              </select>
+                onChange={setPaidBy}
+                options={memberOptions}
+              />
             </div>
 
             <div>
               <label htmlFor="exp-cat" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                 Category
               </label>
-              <select
+              <CustomSelect
                 id="exp-cat"
                 value={category}
-                onChange={(e) => setCategory(e.target.value as ExpenseCategory)}
-                className="w-full min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              >
-                {Object.entries(CATEGORY_LABELS).map(([val, label]) => (
-                  <option key={val} value={val}>
-                    {label}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => setCategory(v as ExpenseCategory)}
+                options={categoryOptions}
+              />
             </div>
           </div>
 
@@ -401,7 +445,7 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
                           type="checkbox"
                           checked={isIncluded}
                           onChange={() => toggleMember(m.id)}
-                          className="w-4 h-4 rounded accent-emerald-600"
+                          className="w-4 h-4 rounded accent-emerald-700 dark:accent-emerald-400"
                         />
                         <span className="text-sm font-medium text-slate-800 dark:text-slate-200">
                           {m.displayName}
@@ -430,9 +474,9 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
                             setCustomValues((prev) => ({ ...prev, [m.id]: e.target.value }))
                           }
                           placeholder="0"
-                          className="w-24 min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-right font-mono text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          className="w-24 min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-right font-mono text-xs focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
                         />
-                        <span className="text-xs text-slate-500 w-10 text-right font-mono">
+                        <span className="text-xs text-slate-500 dark:text-slate-400 w-10 text-right font-mono">
                           {splitType === 'percent' ? '%' : splitType === 'shares' ? 'sh' : currency}
                         </span>
                       </div>
@@ -450,7 +494,7 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
                 <span
                   className={`font-mono font-medium ${
                     Math.abs(allocationDiff) <= 0.05
-                      ? 'text-emerald-600 dark:text-emerald-400'
+                      ? 'text-emerald-700 dark:text-emerald-400'
                       : 'text-amber-600 dark:text-amber-400'
                   }`}
                 >
@@ -464,7 +508,7 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
 
           <div>
             <label htmlFor="exp-notes" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-              Encrypted Notes (optional)
+              Notes (optional)
             </label>
             <textarea
               id="exp-notes"
@@ -473,7 +517,7 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Receipt details, booking ref, or shared items..."
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
             />
           </div>
 
@@ -488,9 +532,20 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
             <button
               type="submit"
               disabled={saving}
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-medium transition-colors cursor-pointer"
+              className="min-h-[44px] px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 disabled:opacity-60 text-white dark:text-slate-950 text-sm font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              {saving ? 'Encrypting & Saving...' : editingExpense ? 'Update Expense' : 'Save Expense'}
+              {!editingExpense && requireBiometricForNew && <Fingerprint className="w-4 h-4" />}
+              <span>
+                {saving
+                  ? !editingExpense && requireBiometricForNew
+                    ? 'Verifying...'
+                    : 'Saving...'
+                  : editingExpense
+                    ? 'Update Expense'
+                    : requireBiometricForNew
+                      ? 'Verify & Save Expense'
+                      : 'Save Expense'}
+              </span>
             </button>
           </div>
         </form>

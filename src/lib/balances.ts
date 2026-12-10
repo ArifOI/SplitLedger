@@ -148,6 +148,32 @@ export function aggregateMonthlySpending(
   return Array.from(buckets.values()).sort((a, b) => a.monthKey.localeCompare(b.monthKey));
 }
 
+export interface YearlyBucket {
+  year: string;
+  total: number;
+  count: number;
+}
+
+export function aggregateYearlySpending(
+  expenses: DecryptedExpense[],
+  groupCurrency: CurrencyCode,
+  displayCurrency: CurrencyCode
+): YearlyBucket[] {
+  const buckets = new Map<string, YearlyBucket>();
+
+  for (const exp of expenses) {
+    const year = exp.expenseDate.slice(0, 4);
+    if (!/^\d{4}$/.test(year)) continue;
+    const converted = convertCurrency(exp.baseAmount, groupCurrency, displayCurrency);
+    const prev = buckets.get(year) || { year, total: 0, count: 0 };
+    prev.total = Number((prev.total + converted).toFixed(2));
+    prev.count += 1;
+    buckets.set(year, prev);
+  }
+
+  return Array.from(buckets.values()).sort((a, b) => a.year.localeCompare(b.year));
+}
+
 export interface CategoryBucket {
   category: ExpenseCategory;
   label: string;
@@ -185,6 +211,67 @@ export function aggregateCategorySpending(
   }
 
   return list.sort((a, b) => b.total - a.total);
+}
+
+export interface MemberSpendingBucket {
+  memberId: string;
+  displayName: string;
+  incurredTotal: number;
+  paidTotal: number;
+  percent: number;
+  expenseCount: number;
+}
+
+export function aggregateMemberSpending(
+  members: GroupMember[],
+  expenses: DecryptedExpense[],
+  groupCurrency: CurrencyCode,
+  displayCurrency: CurrencyCode
+): MemberSpendingBucket[] {
+  const stats = new Map<
+    string,
+    { displayName: string; incurred: number; paid: number; count: number }
+  >();
+
+  for (const m of members) {
+    stats.set(m.id, { displayName: m.displayName, incurred: 0, paid: 0, count: 0 });
+  }
+
+  let grandIncurred = 0;
+
+  for (const exp of expenses) {
+    const paidConverted = convertCurrency(exp.baseAmount, groupCurrency, displayCurrency);
+    const payer = stats.get(exp.paidByMemberId);
+    if (payer) {
+      payer.paid += paidConverted;
+    }
+
+    for (const [memberId, shareOriginal] of Object.entries(exp.splits || {})) {
+      if (shareOriginal <= 0) continue;
+      const shareBase = shareOriginal * exp.fxRateToBase;
+      const shareConverted = convertCurrency(shareBase, groupCurrency, displayCurrency);
+      const entry = stats.get(memberId);
+      if (entry) {
+        entry.incurred += shareConverted;
+        entry.count += 1;
+        grandIncurred += shareConverted;
+      }
+    }
+  }
+
+  const list: MemberSpendingBucket[] = [];
+  for (const [memberId, entry] of stats.entries()) {
+    list.push({
+      memberId,
+      displayName: entry.displayName,
+      incurredTotal: Number(entry.incurred.toFixed(2)),
+      paidTotal: Number(entry.paid.toFixed(2)),
+      percent: grandIncurred > 0 ? Number(((entry.incurred / grandIncurred) * 100).toFixed(1)) : 0,
+      expenseCount: entry.count,
+    });
+  }
+
+  return list.sort((a, b) => b.incurredTotal - a.incurredTotal);
 }
 
 export function exportExpensesCsv(

@@ -1,11 +1,26 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  createUserWithEmailAndPassword,
+  EmailAuthProvider,
+  linkWithCredential,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updatePassword,
+  updateProfile,
+  User,
+} from 'firebase/auth';
 import {
   arrayUnion,
   collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -15,29 +30,39 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { AnimatePresence, motion } from 'motion/react';
 import {
+  Archive,
+  ArchiveRestore,
   ArrowRightLeft,
   Bell,
+  Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   CloudOff,
   Copy,
   Edit3,
+  Globe,
   Home,
   LayoutDashboard,
-  Lock,
   LogOut,
+  Menu,
+  MessageSquare,
   PieChart,
   Plane,
   Plus,
-  Receipt,
+  QrCode,
   RefreshCw,
   Search,
-  Shield,
+  Settings,
+  Share2,
   Sparkles,
   Trash2,
+  User as UserIcon,
   UserPlus,
   Users,
-  Wifi,
+  X,
 } from 'lucide-react';
 import {
   CurrencyCode,
@@ -49,7 +74,9 @@ import {
   GroupExpense,
   GroupKind,
   GroupMember,
+  GroupMessage,
   GroupSettlement,
+  PhoneRegistryEntry,
   SettlementMethod,
   SimplifiedDebt,
   SplitType,
@@ -66,20 +93,20 @@ import {
 } from './lib/firebase';
 import {
   decryptPayload,
-  encryptPayload,
-  generateGroupKey,
   getGroupKeyLocally,
   importGroupKeyFromBase64,
-  saveGroupKeyLocally,
 } from './lib/crypto';
 import {
   CATEGORY_LABELS,
   CURRENCY_LIST,
   convertCurrency,
+  detectDefaultCountryCode,
+  formatConversionRateLabel,
   formatMoney,
+  getCurrencyForCountry,
+  useLiveExchangeRates,
 } from './lib/currency';
 import {
-  aggregateCategorySpending,
   aggregateMonthlySpending,
   computeGroupBalances,
   simplifyDebts,
@@ -87,18 +114,124 @@ import {
 import { dispatchBrowserNotification } from './lib/notifications';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useTheme } from './hooks/useTheme';
-import { AuthGate } from './components/AuthGate';
-import { BiometricLockScreen } from './components/BiometricLockScreen';
-import { AddExpenseSheet } from './components/AddExpenseSheet';
-import { SettleUpModal } from './components/SettleUpModal';
-import { CreateJoinGroupModal } from './components/CreateJoinGroupModal';
+import {
+  AuthGate,
+  CredentialSignInOutcome,
+  EmailSignUpOutcome,
+  LoginIdentifierPayload,
+  PasswordResetOutcome,
+} from './components/AuthGate';
 import { AlertsDrawer } from './components/AlertsDrawer';
-import { AnalyticsReportsView } from './components/AnalyticsReportsView';
-import { SecurityVaultView } from './components/SecurityVaultView';
+import { ChatView } from './components/ChatView';
 import { DebtDistributionChart, MonthlySpendingChart } from './components/Charts';
-import { PWAInstallButton } from './components/PWAInstallButton';
+import { CustomSelect } from './components/CustomSelect';
+import { CurrencyIcon } from './components/CurrencyIcon';
+import { buildApiUrl, getApiBaseUrl } from './lib/api';
+import { EXPENSE_BIOMETRIC_DEFAULT_ENABLED } from './lib/biometric';
+import {
+  decryptEmailFromPhoneRegistry,
+  encryptEmailForPhoneRegistry,
+  hashPhoneNumber,
+  maskEmailAddress,
+} from './lib/phone';
+import type { OnboardingResult, PhoneAvailabilityResult } from './components/AccountSetupWizard';
+import { BrandLogo } from './components/BrandLogo';
 
-type WorkspaceTab = 'overview' | 'expenses' | 'analytics' | 'security';
+const AddExpenseSheet = lazy(() =>
+  import('./components/AddExpenseSheet').then((m) => ({ default: m.AddExpenseSheet }))
+);
+const SettleUpModal = lazy(() =>
+  import('./components/SettleUpModal').then((m) => ({ default: m.SettleUpModal }))
+);
+const CreateJoinGroupModal = lazy(() =>
+  import('./components/CreateJoinGroupModal').then((m) => ({ default: m.CreateJoinGroupModal }))
+);
+const InviteIndividualModal = lazy(() =>
+  import('./components/InviteIndividualModal').then((m) => ({ default: m.InviteIndividualModal }))
+);
+const AnalyticsReportsView = lazy(() =>
+  import('./components/AnalyticsReportsView').then((m) => ({ default: m.AnalyticsReportsView }))
+);
+const SecurityVaultView = lazy(() =>
+  import('./components/SecurityVaultView').then((m) => ({ default: m.SecurityVaultView }))
+);
+const ProfileAnalyticsView = lazy(() =>
+  import('./components/ProfileAnalyticsView').then((m) => ({ default: m.ProfileAnalyticsView }))
+);
+const AccountSetupWizard = lazy(() =>
+  import('./components/AccountSetupWizard').then((m) => ({ default: m.AccountSetupWizard }))
+);
+const ExpenseBiometricPrompt = lazy(() =>
+  import('./components/ExpenseBiometricPrompt').then((m) => ({ default: m.ExpenseBiometricPrompt }))
+);
+const WelcomeTutorialModal = lazy(() =>
+  import('./components/WelcomeTutorialModal').then((m) => ({ default: m.WelcomeTutorialModal }))
+);
+const FullScreenUpiQrModal = lazy(() =>
+  import('./components/FullScreenUpiQrModal').then((m) => ({ default: m.FullScreenUpiQrModal }))
+);
+const ShareInviteModal = lazy(() =>
+  import('./components/ShareInviteModal').then((m) => ({ default: m.ShareInviteModal }))
+);
+import {
+  ParsedPendingInvite,
+  clearPendingInvite,
+  encodeTripDateRange,
+  extractInviteCode,
+  getAppRootUrl,
+  loadPendingInvite,
+  parseInviteFromLocation,
+  parseTripDateRange,
+  resolveGroupTripDateLabel,
+  savePendingInvite,
+} from './lib/inviteLinks';
+
+type WorkspaceTab = 'overview' | 'expenses' | 'analytics' | 'chat' | 'settings' | 'profile';
+
+const PENDING_SIGNUP_META_KEY = 'splitledger_pending_signup_meta_v1';
+
+interface PendingSignupMeta {
+  email: string;
+  displayName: string;
+  phoneNumber: string;
+}
+
+function savePendingSignupMeta(meta: PendingSignupMeta): void {
+  try {
+    sessionStorage.setItem(PENDING_SIGNUP_META_KEY, JSON.stringify(meta));
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
+function loadPendingSignupMeta(email?: string | null): PendingSignupMeta | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_SIGNUP_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PendingSignupMeta;
+    if (
+      !parsed ||
+      typeof parsed.email !== 'string' ||
+      typeof parsed.phoneNumber !== 'string'
+    ) {
+      return null;
+    }
+    if (email && parsed.email.toLowerCase() !== email.trim().toLowerCase()) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function clearPendingSignupMeta(): void {
+  try {
+    sessionStorage.removeItem(PENDING_SIGNUP_META_KEY);
+  } catch {
+    // Ignore storage unavailability
+  }
+}
 
 function makeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -114,17 +247,49 @@ function makeInviteCode(name: string): string {
   return `${clean}-${rand}`;
 }
 
+function formatFirebaseAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  switch (code) {
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/user-not-found':
+    case 'auth/wrong-password':
+    case 'auth/invalid-credential':
+      return 'Incorrect credentials. Check your password or use Forgot password below.';
+    case 'auth/email-already-in-use':
+    case 'auth/provider-already-linked':
+      return 'A login password is already linked to this account.';
+    case 'auth/weak-password':
+      return 'Password must be at least 6 characters long.';
+    case 'auth/requires-recent-login':
+      return 'For security, sign out and sign back in with Google, or use Reset via Email to change your password.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a moment before trying again.';
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is not enabled yet in Firebase Authentication. Enable it in Firebase Console → Authentication → Sign-in method, or continue with Google.';
+    case 'auth/popup-closed-by-user':
+      return 'Sign-in window was closed before completing.';
+    default:
+      return err instanceof Error ? err.message : 'Authentication failed. Please try again.';
+  }
+}
+
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [vaultUnlocked, setVaultUnlocked] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
 
   const { theme, setTheme } = useTheme();
   const isOnline = useOnlineStatus();
+  const liveFx = useLiveExchangeRates();
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [groups, setGroups] = useState<ExpenseGroup[]>([]);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [members, setMembers] = useState<GroupMember[]>([]);
@@ -132,9 +297,9 @@ export default function App() {
   const [decryptedExpenses, setDecryptedExpenses] = useState<DecryptedExpense[]>([]);
   const [rawSettlements, setRawSettlements] = useState<GroupSettlement[]>([]);
   const [decryptedSettlements, setDecryptedSettlements] = useState<DecryptedSettlement[]>([]);
+  const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [alerts, setAlerts] = useState<UserAlert[]>([]);
   const [hasPendingSync, setHasPendingSync] = useState(false);
-  const [keyRefreshTick, setKeyRefreshTick] = useState(0);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ExpenseCategory>('all');
@@ -142,14 +307,92 @@ export default function App() {
   const [editingExpense, setEditingExpense] = useState<DecryptedExpense | null>(null);
   const [settlingDebt, setSettlingDebt] = useState<SimplifiedDebt | null>(null);
   const [showGroupModal, setShowGroupModal] = useState(false);
+  const [showInviteIndividualModal, setShowInviteIndividualModal] = useState(false);
   const [showAlertsDrawer, setShowAlertsDrawer] = useState(false);
+  const [showArchivedInSidebar, setShowArchivedInSidebar] = useState(false);
+  const [groupPendingDelete, setGroupPendingDelete] = useState<ExpenseGroup | null>(null);
+  const [deletingGroup, setDeletingGroup] = useState(false);
+  const [archivingGroup, setArchivingGroup] = useState(false);
+  const [editingGroup, setEditingGroup] = useState<ExpenseGroup | null>(null);
+  const [editGroupName, setEditGroupName] = useState('');
+  const [editGroupTripStartDate, setEditGroupTripStartDate] = useState('');
+  const [editGroupTripEndDate, setEditGroupTripEndDate] = useState('');
+  const [editGroupError, setEditGroupError] = useState<string | null>(null);
+  const [savingGroupEdit, setSavingGroupEdit] = useState(false);
+  const [directOppositeNames, setDirectOppositeNames] = useState<Record<string, string>>({});
   const [newCompanionName, setNewCompanionName] = useState('');
   const [newCompanionUpi, setNewCompanionUpi] = useState('');
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [showShareInviteModal, setShowShareInviteModal] = useState(false);
+  const [overviewYearFilter, setOverviewYearFilter] = useState<string>('all');
+  const [pendingInvite, setPendingInvite] = useState<ParsedPendingInvite | null>(() => {
+    const fromUrl = parseInviteFromLocation();
+    if (fromUrl) {
+      savePendingInvite(fromUrl);
+      return fromUrl;
+    }
+    return loadPendingInvite();
+  });
+  const [joiningPendingInvite, setJoiningPendingInvite] = useState(false);
+  const [pendingInviteError, setPendingInviteError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [replaySetupOpen, setReplaySetupOpen] = useState(false);
+  const [replayTutorialOpen, setReplayTutorialOpen] = useState(false);
+  const [repeatWelcomeChained, setRepeatWelcomeChained] = useState(false);
+  const [showFullScreenQr, setShowFullScreenQr] = useState(false);
+  const [pendingExpenseBio, setPendingExpenseBio] = useState<{
+    title: string;
+    amount: number;
+    currency: CurrencyCode;
+  } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const firedBudgetAlertRef = useRef<Set<string>>(new Set());
+  const expenseBioResolverRef = useRef<((verified: boolean) => void) | null>(null);
+  const fetchedDirectNameIdsRef = useRef<Set<string>>(new Set());
+  const syncedOwnedGroupSigRef = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    setOverviewYearFilter('all');
+  }, [activeGroupId]);
+
+  const clearPendingInviteState = useCallback(() => {
+    clearPendingInvite();
+    setPendingInvite(null);
+    setPendingInviteError(null);
+    if (typeof document !== 'undefined') {
+      document.title = 'PaySplitr — Encrypted Shared Expenses & Trip Settlements';
+    }
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.pathname.includes('/invite/') || window.location.search.includes('invite='))
+    ) {
+      const rootHref = getAppRootUrl();
+      try {
+        const parsed = new URL(rootHref);
+        window.history.replaceState({}, '', parsed.pathname);
+      } catch {
+        window.history.replaceState({}, '', '/');
+      }
+    }
+  }, []);
+
+  // If user is already a member of the group in the invite link, open it directly
+  useEffect(() => {
+    if (!firebaseUser || !pendingInvite || groups.length === 0) return;
+    const existingGroup = groups.find(
+      (g) => g.inviteCode.toUpperCase() === pendingInvite.code.toUpperCase()
+    );
+    if (existingGroup) {
+      setActiveGroupId(existingGroup.id);
+      setActiveTab('overview');
+      clearPendingInviteState();
+    }
+  }, [firebaseUser, pendingInvite, groups, clearPendingInviteState]);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [profile?.photoUrl, firebaseUser?.photoURL]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -162,56 +405,126 @@ export default function App() {
     testFirestoreConnection();
   }, []);
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-      if (!user) {
-        setProfile(null);
-        setVaultUnlocked(false);
-        setGroups([]);
-        setActiveGroupId(null);
-        return;
-      }
-
+  const bootstrapVerifiedUserProfile = useCallback(
+    async (user: User) => {
       const userRef = doc(db, 'users', user.uid);
       try {
-        const snap = await getDoc(userRef);
+        await user.getIdToken();
+        let snap;
+        try {
+          snap = await getDoc(userRef);
+        } catch (firstErr) {
+          if (
+            firstErr instanceof Error &&
+            firstErr.message.toLowerCase().includes('permission')
+          ) {
+            await new Promise((r) => setTimeout(r, 350));
+            await user.getIdToken(true);
+            snap = await getDoc(userRef);
+          } else {
+            throw firstErr;
+          }
+        }
         if (snap.exists()) {
           const data = snap.data() as UserProfile;
           setProfile(data);
           if (data.themePreference) setTheme(data.themePreference);
-          if (!data.biometricEnabled || (!data.webauthnCredentialId && !data.pinHash)) {
-            setVaultUnlocked(true);
+
+          // Silently ensure phoneRegistry entry carries encryptedEmail + latest authMethod
+          if (data.phoneNumber && data.phoneHash && user.email) {
+            const regRef = doc(db, 'phoneRegistry', data.phoneHash);
+            getDoc(regRef)
+              .then(async (regSnap) => {
+                if (!regSnap.exists()) return;
+                const entry = regSnap.data() as Partial<PhoneRegistryEntry>;
+                if (entry.uid !== user.uid) return;
+                const currentMethod: 'google' | 'password' = user.providerData.some(
+                  (p) => p.providerId === 'password'
+                )
+                  ? 'password'
+                  : 'google';
+                if (!entry.encryptedEmail || !entry.encryptedEmailIv || entry.authMethod !== currentMethod) {
+                  const enc = await encryptEmailForPhoneRegistry(data.phoneNumber!, user.email!);
+                  await updateDoc(regRef, {
+                    maskedEmail: maskEmailAddress(user.email!),
+                    encryptedEmail: enc.encryptedEmail,
+                    encryptedEmailIv: enc.encryptedEmailIv,
+                    authMethod: currentMethod,
+                    updatedAt: serverTimestamp(),
+                  });
+                }
+              })
+              .catch(() => {});
           }
         } else {
+          const pendingMeta = loadPendingSignupMeta(user.email);
+          const detectedCountry = detectDefaultCountryCode();
           const fresh: UserProfile = {
             uid: user.uid,
-            displayName: user.displayName || user.email?.split('@')[0] || 'Traveler',
-            email: user.email || 'user@splitledger.app',
-            defaultCurrency: 'INR',
+            displayName:
+              pendingMeta?.displayName ||
+              user.displayName ||
+              user.email?.split('@')[0] ||
+              'Traveler',
+            email: user.email || 'user@paysplitr.app',
+            country: detectedCountry,
+            defaultCurrency: getCurrencyForCountry(detectedCountry),
             themePreference: 'system',
             biometricEnabled: false,
+            expenseBiometricEnabled: EXPENSE_BIOMETRIC_DEFAULT_ENABLED,
             notificationsEnabled: false,
+            onboardingCompleted: false,
+            tutorialSeen: false,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
           await setDoc(userRef, fresh);
           setProfile(fresh);
-          setVaultUnlocked(true);
         }
       } catch (err) {
         if (err instanceof Error && err.message.toLowerCase().includes('permission')) {
           handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
         }
       }
+    },
+    [setTheme]
+  );
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      setAvatarFailed(false);
+      setAuthReady(true);
+      if (!user) {
+        setProfile(null);
+        setGroups([]);
+        setActiveGroupId(null);
+        return;
+      }
+
+      if (!user.emailVerified) {
+        setProfile(null);
+        setGroups([]);
+        setActiveGroupId(null);
+        return;
+      }
+
+      try {
+        await bootstrapVerifiedUserProfile(user);
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load your profile. Please reload or sign in again.'
+        );
+      }
     });
     return () => unsub();
-  }, [setTheme]);
+  }, [bootstrapVerifiedUserProfile]);
 
   // Real-time groups listener
   useEffect(() => {
-    if (!firebaseUser) return;
+    if (!firebaseUser || !firebaseUser.emailVerified || !profile) return;
     const q = query(
       collection(db, 'groups'),
       where('memberUids', 'array-contains', firebaseUser.uid)
@@ -226,17 +539,18 @@ export default function App() {
         setHasPendingSync(snapshot.metadata.hasPendingWrites);
         setActiveGroupId((prev) => {
           if (prev && list.some((g) => g.id === prev)) return prev;
-          return list[0]?.id ?? null;
+          const firstActive = list.find((g) => !g.archived);
+          return firstActive?.id ?? list[0]?.id ?? null;
         });
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'groups')
     );
     return () => unsub();
-  }, [firebaseUser]);
+  }, [firebaseUser, profile]);
 
   // Real-time alerts listener
   useEffect(() => {
-    if (!firebaseUser) return;
+    if (!firebaseUser || !firebaseUser.emailVerified || !profile) return;
     const q = query(
       collection(db, 'users', firebaseUser.uid, 'alerts'),
       orderBy('createdAt', 'desc')
@@ -249,7 +563,7 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.LIST, `users/${firebaseUser.uid}/alerts`)
     );
     return () => unsub();
-  }, [firebaseUser]);
+  }, [firebaseUser, profile]);
 
   const activeGroup = useMemo(
     () => groups.find((g) => g.id === activeGroupId) || null,
@@ -258,10 +572,14 @@ export default function App() {
 
   // Real-time active group subcollections
   useEffect(() => {
+    setMembers([]);
+    setRawExpenses([]);
+    setDecryptedExpenses([]);
+    setRawSettlements([]);
+    setDecryptedSettlements([]);
+    setMessages([]);
+
     if (!firebaseUser || !activeGroupId) {
-      setMembers([]);
-      setRawExpenses([]);
-      setRawSettlements([]);
       return;
     }
 
@@ -276,6 +594,11 @@ export default function App() {
     const settlementsQ = query(
       collection(db, 'groups', activeGroupId, 'settlements'),
       where('groupMemberUids', 'array-contains', firebaseUser.uid)
+    );
+    const messagesQ = query(
+      collection(db, 'groups', activeGroupId, 'messages'),
+      where('groupMemberUids', 'array-contains', firebaseUser.uid),
+      limit(250)
     );
 
     const unsubM = onSnapshot(
@@ -312,48 +635,271 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.LIST, `groups/${activeGroupId}/settlements`)
     );
 
+    const unsubMsg = onSnapshot(
+      messagesQ,
+      { includeMetadataChanges: true },
+      (snap) => {
+        const items = snap.docs.map((d) => ({
+          ...(d.data() as GroupMessage),
+          hasPendingWrites: d.metadata.hasPendingWrites,
+        }));
+        items.sort((a, b) => a.sentAtMs - b.sentAtMs);
+        setMessages(items);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `groups/${activeGroupId}/messages`)
+    );
+
     return () => {
       unsubM();
       unsubE();
       unsubS();
+      unsubMsg();
     };
   }, [firebaseUser, activeGroupId]);
 
-  // Sync groupMemberUids if owner sees a new member joined via invite
+  // Sync groupMemberUids across all owned groups when new members join via invite,
+  // and clean up 1-to-1 placeholder companion once the real peer joins
+  useEffect(() => {
+    if (!firebaseUser || groups.length === 0) return;
+    const ownedMulti = groups.filter(
+      (g) => g.ownerId === firebaseUser.uid && g.memberUids.length > 1
+    );
+    for (const grp of ownedMulti) {
+      const sig = [...grp.memberUids].sort().join(',');
+      if (syncedOwnedGroupSigRef.current.get(grp.id) === sig) continue;
+      syncedOwnedGroupSigRef.current.set(grp.id, sig);
+
+      (async () => {
+        try {
+          const [mSnap, eSnap, sSnap, msgSnap] = await Promise.all([
+            getDocs(
+              query(
+                collection(db, 'groups', grp.id, 'members'),
+                where('groupMemberUids', 'array-contains', firebaseUser.uid)
+              )
+            ),
+            getDocs(
+              query(
+                collection(db, 'groups', grp.id, 'expenses'),
+                where('groupMemberUids', 'array-contains', firebaseUser.uid)
+              )
+            ),
+            getDocs(
+              query(
+                collection(db, 'groups', grp.id, 'settlements'),
+                where('groupMemberUids', 'array-contains', firebaseUser.uid)
+              )
+            ),
+            getDocs(
+              query(
+                collection(db, 'groups', grp.id, 'messages'),
+                where('groupMemberUids', 'array-contains', firebaseUser.uid)
+              )
+            ),
+          ]);
+
+          const hasAllUids = (arr: string[]) =>
+            arr.length === grp.memberUids.length && grp.memberUids.every((u) => arr.includes(u));
+
+          const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+          mSnap.docs.forEach((d) => {
+            const m = d.data() as GroupMember;
+            if (!hasAllUids(m.groupMemberUids || [])) {
+              ops.push((b) =>
+                b.update(d.ref, { groupMemberUids: grp.memberUids, updatedAt: serverTimestamp() })
+              );
+            }
+          });
+          eSnap.docs.forEach((d) => {
+            const e = d.data() as GroupExpense;
+            if (!hasAllUids(e.groupMemberUids || [])) {
+              ops.push((b) =>
+                b.update(d.ref, { groupMemberUids: grp.memberUids, updatedAt: serverTimestamp() })
+              );
+            }
+          });
+          sSnap.docs.forEach((d) => {
+            const s = d.data() as GroupSettlement;
+            if (!hasAllUids(s.groupMemberUids || [])) {
+              ops.push((b) => b.update(d.ref, { groupMemberUids: grp.memberUids }));
+            }
+          });
+          msgSnap.docs.forEach((d) => {
+            const msg = d.data() as GroupMessage;
+            if (!hasAllUids(msg.groupMemberUids || [])) {
+              ops.push((b) => b.update(d.ref, { groupMemberUids: grp.memberUids }));
+            }
+          });
+
+          // If this is a 1-to-1 direct ledger and the real peer has joined, merge placeholder companion
+          if (grp.kind === 'direct') {
+            const allMembers = mSnap.docs.map((d) => d.data() as GroupMember);
+            const joinedPeer = allMembers.find(
+              (m) => m.uid && m.uid !== grp.ownerId
+            );
+            const placeholder = allMembers.find(
+              (m) => !m.uid && m.role === 'companion' && m.createdBy === grp.ownerId
+            );
+            if (joinedPeer && placeholder) {
+              const allSettlements = sSnap.docs.map((d) => d.data() as GroupSettlement);
+              const usedInSettlement = allSettlements.some(
+                (s) => s.fromMemberId === placeholder.id || s.toMemberId === placeholder.id
+              );
+              eSnap.docs.forEach((d) => {
+                const exp = d.data() as GroupExpense;
+                const nextSplits = { ...(exp.splits || {}) };
+                let changed = false;
+                if (placeholder.id in nextSplits) {
+                  nextSplits[joinedPeer.id] = Number(
+                    ((nextSplits[joinedPeer.id] || 0) + nextSplits[placeholder.id]).toFixed(2)
+                  );
+                  delete nextSplits[placeholder.id];
+                  changed = true;
+                }
+                const nextPaidBy =
+                  exp.paidByMemberId === placeholder.id ? joinedPeer.id : exp.paidByMemberId;
+                if (nextPaidBy !== exp.paidByMemberId) changed = true;
+                if (changed) {
+                  ops.push((b) =>
+                    b.update(d.ref, {
+                      paidByMemberId: nextPaidBy,
+                      splits: nextSplits,
+                      groupMemberUids: grp.memberUids,
+                      updatedAt: serverTimestamp(),
+                    })
+                  );
+                }
+              });
+              if (!usedInSettlement) {
+                ops.push((b) =>
+                  b.delete(doc(db, 'groups', grp.id, 'members', placeholder.id))
+                );
+              }
+            }
+          }
+
+          for (let i = 0; i < ops.length; i += 400) {
+            const batch = writeBatch(db);
+            ops.slice(i, i + 400).forEach((fn) => fn(batch));
+            await batch.commit();
+          }
+        } catch {
+          syncedOwnedGroupSigRef.current.delete(grp.id);
+        }
+      })();
+    }
+  }, [firebaseUser, groups]);
+
+  // Also sync any newly added docs in the active group if owner sees stale groupMemberUids
   useEffect(() => {
     if (!firebaseUser || !activeGroup || activeGroup.ownerId !== firebaseUser.uid) return;
     const targetLen = activeGroup.memberUids.length;
     const staleMembers = members.filter((m) => m.groupMemberUids.length !== targetLen);
     const staleExpenses = rawExpenses.filter((e) => e.groupMemberUids.length !== targetLen);
     const staleSettlements = rawSettlements.filter((s) => s.groupMemberUids.length !== targetLen);
+    const staleMessages = messages.filter((msg) => msg.groupMemberUids.length !== targetLen);
 
-    if (staleMembers.length + staleExpenses.length + staleSettlements.length === 0) return;
+    const directPlaceholder =
+      activeGroup.kind === 'direct'
+        ? members.find((m) => !m.uid && m.role === 'companion' && m.createdBy === activeGroup.ownerId)
+        : undefined;
+    const directJoinedPeer =
+      activeGroup.kind === 'direct'
+        ? members.find((m) => m.uid && m.uid !== activeGroup.ownerId)
+        : undefined;
 
-    const batch = writeBatch(db);
+    if (
+      staleMembers.length +
+        staleExpenses.length +
+        staleSettlements.length +
+        staleMessages.length ===
+        0 &&
+      !(directPlaceholder && directJoinedPeer)
+    ) {
+      return;
+    }
+
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
     staleMembers.forEach((m) => {
-      batch.update(doc(db, 'groups', activeGroup.id, 'members', m.id), {
-        groupMemberUids: activeGroup.memberUids,
-        updatedAt: serverTimestamp(),
-      });
+      ops.push((b) =>
+        b.update(doc(db, 'groups', activeGroup.id, 'members', m.id), {
+          groupMemberUids: activeGroup.memberUids,
+          updatedAt: serverTimestamp(),
+        })
+      );
     });
     staleExpenses.forEach((e) => {
-      batch.update(doc(db, 'groups', activeGroup.id, 'expenses', e.id), {
-        groupMemberUids: activeGroup.memberUids,
-        updatedAt: serverTimestamp(),
-      });
+      ops.push((b) =>
+        b.update(doc(db, 'groups', activeGroup.id, 'expenses', e.id), {
+          groupMemberUids: activeGroup.memberUids,
+          updatedAt: serverTimestamp(),
+        })
+      );
     });
     staleSettlements.forEach((s) => {
-      batch.update(doc(db, 'groups', activeGroup.id, 'settlements', s.id), {
-        groupMemberUids: activeGroup.memberUids,
-      });
+      ops.push((b) =>
+        b.update(doc(db, 'groups', activeGroup.id, 'settlements', s.id), {
+          groupMemberUids: activeGroup.memberUids,
+        })
+      );
     });
-    batch.commit().catch(() => {});
-  }, [firebaseUser, activeGroup, members, rawExpenses, rawSettlements]);
+    staleMessages.forEach((msg) => {
+      ops.push((b) =>
+        b.update(doc(db, 'groups', activeGroup.id, 'messages', msg.id), {
+          groupMemberUids: activeGroup.memberUids,
+        })
+      );
+    });
 
-  // Decrypt expenses & settlements client-side with AES-256-GCM
+    if (directPlaceholder && directJoinedPeer) {
+      const usedInSettlement = rawSettlements.some(
+        (s) => s.fromMemberId === directPlaceholder.id || s.toMemberId === directPlaceholder.id
+      );
+      rawExpenses.forEach((exp) => {
+        const nextSplits = { ...(exp.splits || {}) };
+        let changed = false;
+        if (directPlaceholder.id in nextSplits) {
+          nextSplits[directJoinedPeer.id] = Number(
+            ((nextSplits[directJoinedPeer.id] || 0) + nextSplits[directPlaceholder.id]).toFixed(2)
+          );
+          delete nextSplits[directPlaceholder.id];
+          changed = true;
+        }
+        const nextPaidBy =
+          exp.paidByMemberId === directPlaceholder.id ? directJoinedPeer.id : exp.paidByMemberId;
+        if (nextPaidBy !== exp.paidByMemberId) changed = true;
+        if (changed) {
+          ops.push((b) =>
+            b.update(doc(db, 'groups', activeGroup.id, 'expenses', exp.id), {
+              paidByMemberId: nextPaidBy,
+              splits: nextSplits,
+              groupMemberUids: activeGroup.memberUids,
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
+      });
+      if (!usedInSettlement) {
+        ops.push((b) =>
+          b.delete(doc(db, 'groups', activeGroup.id, 'members', directPlaceholder.id))
+        );
+      }
+    }
+
+    (async () => {
+      for (let i = 0; i < ops.length; i += 400) {
+        const batch = writeBatch(db);
+        ops.slice(i, i + 400).forEach((fn) => fn(batch));
+        await batch.commit().catch(() => {});
+      }
+    })();
+  }, [firebaseUser, activeGroup, members, rawExpenses, rawSettlements, messages]);
+
+  // Resolve expense titles/notes & settlement memos (plaintext first, with graceful legacy decrypt fallback)
   useEffect(() => {
     let active = true;
-    async function runDecryption() {
+    async function resolveRecords() {
       if (!activeGroupId) {
         if (active) {
           setDecryptedExpenses([]);
@@ -362,19 +908,34 @@ export default function App() {
         return;
       }
 
-      const rawKey = await getGroupKeyLocally(activeGroupId);
+      const needsLegacyKey =
+        rawExpenses.some((e) => !e.title && e.encryptedPayload && e.encryptedIv) ||
+        rawSettlements.some((s) => !s.memo && s.encryptedMemo && s.encryptedMemoIv);
+
       let cryptoKey: CryptoKey | null = null;
-      if (rawKey) {
-        try {
-          cryptoKey = (await importGroupKeyFromBase64(rawKey)).key;
-        } catch {
-          cryptoKey = null;
+      if (needsLegacyKey) {
+        const rawKey = await getGroupKeyLocally(activeGroupId);
+        if (rawKey) {
+          try {
+            cryptoKey = (await importGroupKeyFromBase64(rawKey)).key;
+          } catch {
+            cryptoKey = null;
+          }
         }
       }
 
       const decExps: DecryptedExpense[] = await Promise.all(
         rawExpenses.map(async (exp) => {
-          if (cryptoKey) {
+          if (exp.title) {
+            return {
+              ...exp,
+              title: exp.title,
+              notes: exp.notes,
+              merchant: exp.merchant,
+              isDecrypted: true,
+            };
+          }
+          if (cryptoKey && exp.encryptedPayload && exp.encryptedIv) {
             try {
               const plain = await decryptPayload<EncryptedExpenseData>(
                 cryptoKey,
@@ -389,19 +950,22 @@ export default function App() {
                 isDecrypted: true,
               };
             } catch {
-              // Key mismatch fallback
+              // Legacy key mismatch fallback
             }
           }
           return {
             ...exp,
             title: exp.fallbackTitle,
-            isDecrypted: false,
+            isDecrypted: true,
           };
         })
       );
 
       const decSetts: DecryptedSettlement[] = await Promise.all(
         rawSettlements.map(async (st) => {
+          if (st.memo) {
+            return { ...st, memo: st.memo };
+          }
           if (cryptoKey && st.encryptedMemo && st.encryptedMemoIv) {
             try {
               const plain = await decryptPayload<{ memo: string }>(
@@ -423,11 +987,11 @@ export default function App() {
         setDecryptedSettlements(decSetts);
       }
     }
-    runDecryption();
+    resolveRecords();
     return () => {
       active = false;
     };
-  }, [activeGroupId, rawExpenses, rawSettlements, keyRefreshTick]);
+  }, [activeGroupId, rawExpenses, rawSettlements]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -443,7 +1007,10 @@ export default function App() {
         setShowExpenseSheet(false);
         setSettlingDebt(null);
         setShowGroupModal(false);
+        setShowInviteIndividualModal(false);
         setShowAlertsDrawer(false);
+        setMobileSidebarOpen(false);
+        setGroupPendingDelete(null);
         return;
       }
       if (isTyping) return;
@@ -462,6 +1029,115 @@ export default function App() {
   }, [activeGroup]);
 
   const accountCurrency: CurrencyCode = profile?.defaultCurrency || 'INR';
+  const activeDisplayCurrency: CurrencyCode = activeGroup
+    ? profile?.groupCurrencies?.[activeGroup.id] || activeGroup.baseCurrency || accountCurrency
+    : accountCurrency;
+
+  const pinnedGroupIds = useMemo(
+    () => (Array.isArray(profile?.pinnedGroupIds) ? profile.pinnedGroupIds : []),
+    [profile?.pinnedGroupIds]
+  );
+  const pinnedGroupSet = useMemo(() => new Set(pinnedGroupIds), [pinnedGroupIds]);
+
+  const sortWithPinnedFirst = useCallback(
+    (list: ExpenseGroup[]) => {
+      if (pinnedGroupIds.length === 0) return list;
+      return [...list].sort((a, b) => {
+        const aIdx = pinnedGroupIds.indexOf(a.id);
+        const bIdx = pinnedGroupIds.indexOf(b.id);
+        const aPinned = aIdx !== -1;
+        const bPinned = bIdx !== -1;
+        if (aPinned && bPinned) return aIdx - bIdx;
+        if (aPinned) return -1;
+        if (bPinned) return 1;
+        return 0;
+      });
+    },
+    [pinnedGroupIds]
+  );
+
+  // Backfill opposite user's display name for pre-existing 1-to-1 non-group threads
+  useEffect(() => {
+    if (!firebaseUser || groups.length === 0) return;
+    const directMissing = groups.filter((grp) => {
+      if (grp.kind !== 'direct') return false;
+      if (fetchedDirectNameIdsRef.current.has(grp.id)) return false;
+      const alreadyHasOpposite =
+        grp.ownerId === firebaseUser.uid ? !!grp.peerDisplayName : !!grp.ownerDisplayName;
+      return !alreadyHasOpposite;
+    });
+    if (directMissing.length === 0) return;
+
+    let cancelled = false;
+    directMissing.forEach((grp) => fetchedDirectNameIdsRef.current.add(grp.id));
+
+    Promise.all(
+      directMissing.map(async (grp) => {
+        try {
+          const mSnap = await getDocs(
+            query(
+              collection(db, 'groups', grp.id, 'members'),
+              where('groupMemberUids', 'array-contains', firebaseUser.uid)
+            )
+          );
+          const list = mSnap.docs.map((d) => d.data() as GroupMember);
+          const joinedOpposite = list.find((m) => m.uid && m.uid !== firebaseUser.uid);
+          const fallbackOpposite = list.find((m) => m.uid !== firebaseUser.uid);
+          const resolved = (joinedOpposite || fallbackOpposite)?.displayName;
+          return resolved ? ([grp.id, resolved] as const) : null;
+        } catch {
+          return null;
+        }
+      })
+    ).then((pairs) => {
+      if (cancelled) return;
+      const updates: Record<string, string> = {};
+      for (const pair of pairs) {
+        if (pair) updates[pair[0]] = pair[1];
+      }
+      if (Object.keys(updates).length > 0) {
+        setDirectOppositeNames((prev) => ({ ...prev, ...updates }));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser, groups]);
+
+  const activeSharedGroups = useMemo(
+    () => sortWithPinnedFirst(groups.filter((g) => !g.archived && g.kind !== 'direct')),
+    [groups, sortWithPinnedFirst]
+  );
+  const activeDirectContacts = useMemo(
+    () => sortWithPinnedFirst(groups.filter((g) => !g.archived && g.kind === 'direct')),
+    [groups, sortWithPinnedFirst]
+  );
+  const archivedGroups = useMemo(() => groups.filter((g) => !!g.archived), [groups]);
+
+  const getGroupDisplayName = useCallback(
+    (grp: ExpenseGroup) => {
+      if (grp.kind === 'direct' && firebaseUser) {
+        if (grp.id === activeGroupId && members.length > 0) {
+          const joinedOpposite = members.find((m) => m.uid && m.uid !== firebaseUser.uid);
+          if (joinedOpposite?.displayName) return joinedOpposite.displayName;
+          const fallbackOpposite = members.find((m) => m.uid !== firebaseUser.uid);
+          if (fallbackOpposite?.displayName) return fallbackOpposite.displayName;
+        }
+        if (directOppositeNames[grp.id]) {
+          return directOppositeNames[grp.id];
+        }
+        if (grp.ownerId !== firebaseUser.uid) {
+          return grp.ownerDisplayName || grp.name;
+        }
+        return grp.peerDisplayName || grp.name;
+      }
+      return grp.name;
+    },
+    [firebaseUser, activeGroupId, members, directOppositeNames]
+  );
+
+  const activeGroupDisplayName = activeGroup ? getGroupDisplayName(activeGroup) : '';
 
   const currentUserMember = useMemo(
     () => members.find((m) => m.uid === firebaseUser?.uid) || members[0],
@@ -486,6 +1162,8 @@ export default function App() {
   // Automatic 80% / 100% Budget Threshold Alert Engine
   useEffect(() => {
     if (!firebaseUser || !activeGroup || activeGroup.budgetLimit <= 0) return;
+    if (decryptedExpenses.length === 0) return;
+    if (decryptedExpenses.some((e) => e.groupId !== activeGroup.id)) return;
     const ratio = totalGroupSpendBase / activeGroup.budgetLimit;
     const checkThreshold = async (threshold: 80 | 100, alertType: 'budget_80' | 'budget_100') => {
       const key = `${activeGroup.id}_${alertType}`;
@@ -536,12 +1214,562 @@ export default function App() {
     }
   }, [firebaseUser, activeGroup, totalGroupSpendBase, alerts, profile?.notificationsEnabled]);
 
+  const discoverAccountByPhone = useCallback(
+    async (
+      e164Phone: string
+    ): Promise<{ entry: PhoneRegistryEntry; email: string | null } | null> => {
+      const phoneHash = await hashPhoneNumber(e164Phone);
+      let backendChecked = false;
+
+      try {
+        const resp = await fetch(buildApiUrl('/api/auth/phone-lookup'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phoneHash }),
+        });
+        const contentType = resp.headers.get('content-type') || '';
+        const isJson = contentType.includes('application/json');
+
+        if (resp.status === 429 && isJson) {
+          const errPayload = (await resp.json().catch(() => ({}))) as { error?: string };
+          throw new Error(
+            errPayload.error || 'Too many phone lookup attempts. Please wait a few minutes.'
+          );
+        }
+
+        if (resp.ok && isJson) {
+          backendChecked = true;
+          const payload = (await resp.json()) as {
+            found?: boolean;
+            entry?: PhoneRegistryEntry;
+          };
+          if (!payload.found || !payload.entry) {
+            return null;
+          }
+          const entry = payload.entry;
+          const email = await decryptEmailFromPhoneRegistry(
+            e164Phone,
+            entry.encryptedEmail,
+            entry.encryptedEmailIv
+          );
+          return { entry, email };
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('Too many phone lookup attempts')) {
+          throw err;
+        }
+        // Backend unreachable or static-only hosting; fall through carefully
+      }
+
+      if (!backendChecked) {
+        try {
+          const snap = await getDoc(doc(db, 'phoneRegistry', phoneHash));
+          if (!snap.exists()) return null;
+          const entry = snap.data() as PhoneRegistryEntry;
+          const email = await decryptEmailFromPhoneRegistry(
+            e164Phone,
+            entry.encryptedEmail,
+            entry.encryptedEmailIv
+          );
+          return { entry, email };
+        } catch {
+          if (getApiBaseUrl()) {
+            throw new Error(
+              'Phone lookup service is currently unavailable. Please sign in with your email address.'
+            );
+          }
+          throw new Error(
+            'Pre-login phone lookup requires the PaySplitr backend API. Sign in with your email address instead.'
+          );
+        }
+      }
+
+      return null;
+    },
+    []
+  );
+
+  const sendBrandedOrFirebaseVerificationEmail = async (user: User): Promise<void> => {
+    try {
+      const idToken = await user.getIdToken();
+      const resp = await fetch(buildApiUrl('/api/auth/email-verification/send'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ displayName: user.displayName || '' }),
+      });
+      if (resp.status === 429) {
+        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errData.error || 'Please wait before requesting another verification email.');
+      }
+      const data = (await resp.json().catch(() => ({}))) as { sent?: boolean };
+      if (resp.ok && data.sent) {
+        return;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('Please wait')) {
+        throw err;
+      }
+    }
+    await sendEmailVerification(user);
+  };
+
   const handleGoogleSignIn = async () => {
     setAuthError(null);
     try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (cred.user && !cred.user.emailVerified) {
+        await sendBrandedOrFirebaseVerificationEmail(cred.user).catch(() => {});
+      }
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+    }
+  };
+
+  const handleCredentialSignIn = async (
+    identifier: LoginIdentifierPayload,
+    password: string
+  ): Promise<CredentialSignInOutcome> => {
+    setAuthError(null);
+    if (identifier.type === 'phone') {
+      let discovered: { entry: PhoneRegistryEntry; email: string | null } | null = null;
+      try {
+        discovered = await discoverAccountByPhone(identifier.phoneNumber);
+      } catch (err) {
+        return {
+          ok: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Unable to look up this phone number right now. Please use your email address.',
+        };
+      }
+      if (!discovered) {
+        return {
+          ok: false,
+          message:
+            'No account is linked to this phone number. Create a new account with Google first, or sign in with your email.',
+        };
+      }
+      if (!discovered.email) {
+        return {
+          ok: false,
+          needsPasswordSetup: true,
+          maskedEmail: discovered.entry.maskedEmail,
+        };
+      }
+      try {
+        await signInWithEmailAndPassword(auth, discovered.email, password);
+        return { ok: true };
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        if (
+          discovered.entry.authMethod === 'google' &&
+          (code === 'auth/invalid-credential' ||
+            code === 'auth/wrong-password' ||
+            code === 'auth/user-not-found')
+        ) {
+          return {
+            ok: false,
+            needsPasswordSetup: true,
+            maskedEmail: discovered.entry.maskedEmail,
+          };
+        }
+        return {
+          ok: false,
+          message: formatFirebaseAuthError(err),
+        };
+      }
+    }
+
+    try {
+      await signInWithEmailAndPassword(auth, identifier.email.trim(), password);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        message: formatFirebaseAuthError(err),
+      };
+    }
+  };
+
+  const handleEmailSignUp = async (payload: {
+    displayName: string;
+    phoneNumber: string;
+    email: string;
+    password: string;
+  }): Promise<EmailSignUpOutcome> => {
+    setAuthError(null);
+    const cleanName = payload.displayName.trim().slice(0, 80);
+    const cleanEmail = payload.email.trim().toLowerCase();
+
+    // Enforce unique phone number strictly before creating an auth account
+    let existingPhone: { entry: PhoneRegistryEntry; email: string | null } | null = null;
+    try {
+      existingPhone = await discoverAccountByPhone(payload.phoneNumber);
+    } catch (err) {
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Unable to verify phone number right now. Please try again in a moment.',
+      };
+    }
+    if (existingPhone) {
+      return {
+        ok: false,
+        duplicatePhone: true,
+        maskedEmail: existingPhone.entry.maskedEmail,
+        message: `This phone number is already linked to another account (${existingPhone.entry.maskedEmail}). No two users can have the same phone number.`,
+      };
+    }
+
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, payload.password);
+      if (cleanName) {
+        await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+      }
+      savePendingSignupMeta({
+        email: cleanEmail,
+        displayName: cleanName,
+        phoneNumber: payload.phoneNumber,
+      });
+      await sendBrandedOrFirebaseVerificationEmail(cred.user).catch(() => {});
+      return { ok: true };
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/email-already-in-use') {
+        return {
+          ok: false,
+          duplicateEmail: true,
+          message:
+            'An account with this email already exists. Enter your password to sign in or reset your password via email.',
+        };
+      }
+      return {
+        ok: false,
+        message: formatFirebaseAuthError(err),
+      };
+    }
+  };
+
+  const handleSendPasswordReset = async (
+    identifier: LoginIdentifierPayload
+  ): Promise<PasswordResetOutcome> => {
+    setAuthError(null);
+    if (identifier.type === 'phone') {
+      let discovered: { entry: PhoneRegistryEntry; email: string | null } | null = null;
+      try {
+        discovered = await discoverAccountByPhone(identifier.phoneNumber);
+      } catch (err) {
+        return {
+          ok: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Unable to look up this phone number right now. Try entering your email address directly.',
+        };
+      }
+      if (!discovered || !discovered.email) {
+        return {
+          ok: false,
+          message:
+            'No account with a linked email was found for this phone number. Try entering your email address directly.',
+        };
+      }
+      try {
+        await sendPasswordResetEmail(auth, discovered.email);
+        return {
+          ok: true,
+          maskedEmail: discovered.entry.maskedEmail,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          message: formatFirebaseAuthError(err),
+        };
+      }
+    }
+
+    const cleanEmail = identifier.email.trim().toLowerCase();
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      return {
+        ok: true,
+        maskedEmail: cleanEmail,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: formatFirebaseAuthError(err),
+      };
+    }
+  };
+
+  const handleCheckEmailVerified = async (): Promise<boolean> => {
+    const current = auth.currentUser;
+    if (!current) return false;
+    await current.reload();
+    if (!current.emailVerified) return false;
+    await current.getIdToken(true);
+    setFirebaseUser(current);
+    await bootstrapVerifiedUserProfile(current);
+    return true;
+  };
+
+  const handleResendVerificationEmail = async () => {
+    const current = auth.currentUser;
+    if (!current) return;
+    try {
+      await sendBrandedOrFirebaseVerificationEmail(current);
+    } catch (err) {
+      throw new Error(formatFirebaseAuthError(err));
+    }
+  };
+
+  const handleCancelUnverifiedSignOut = async () => {
+    await signOut(auth);
+  };
+
+  const checkPhoneAvailability = useCallback(
+    async (e164Phone: string): Promise<PhoneAvailabilityResult> => {
+      if (!firebaseUser) {
+        return { available: false };
+      }
+      const phoneHash = await hashPhoneNumber(e164Phone);
+      const regRef = doc(db, 'phoneRegistry', phoneHash);
+      const snap = await getDoc(regRef);
+      if (!snap.exists()) {
+        return { available: true };
+      }
+      const entry = snap.data() as PhoneRegistryEntry;
+      if (entry.uid === firebaseUser.uid) {
+        return { available: true, existingEntry: entry };
+      }
+      return { available: false, existingEntry: entry };
+    },
+    [firebaseUser]
+  );
+
+  const claimPhoneNumber = useCallback(
+    async (e164Phone: string, overrideAuthMethod?: 'google' | 'password'): Promise<void> => {
+      if (!firebaseUser || !firebaseUser.emailVerified) {
+        throw new Error('Please verify your email before linking a phone number.');
+      }
+      const phoneHash = await hashPhoneNumber(e164Phone);
+      const regRef = doc(db, 'phoneRegistry', phoneHash);
+      const regSnap = await getDoc(regRef);
+      if (regSnap.exists()) {
+        const existing = regSnap.data() as PhoneRegistryEntry;
+        if (existing.uid !== firebaseUser.uid) {
+          throw new Error(
+            `This phone number is already linked to an existing account (${existing.maskedEmail}). Sign in with your password or reset your password via email.`
+          );
+        }
+      }
+
+      const accountEmail = (firebaseUser.email || profile?.email || '').trim().toLowerCase();
+      const maskedEmail = maskEmailAddress(accountEmail);
+      const { encryptedEmail, encryptedEmailIv } = await encryptEmailForPhoneRegistry(
+        e164Phone,
+        accountEmail
+      );
+      const authMethod: 'google' | 'password' =
+        overrideAuthMethod ??
+        (firebaseUser.providerData.some((p) => p.providerId === 'password')
+          ? 'password'
+          : 'google');
+
+      if (regSnap.exists()) {
+        await updateDoc(regRef, {
+          maskedEmail,
+          encryptedEmail,
+          encryptedEmailIv,
+          authMethod,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(regRef, {
+          phoneHash,
+          uid: firebaseUser.uid,
+          maskedEmail,
+          encryptedEmail,
+          encryptedEmailIv,
+          authMethod,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (profile?.phoneHash && profile.phoneHash !== phoneHash) {
+        await deleteDoc(doc(db, 'phoneRegistry', profile.phoneHash)).catch(() => {});
+      }
+
+      const userRef = doc(db, 'users', firebaseUser.uid);
+      await updateDoc(userRef, {
+        phoneNumber: e164Phone,
+        phoneHash,
+        updatedAt: serverTimestamp(),
+      });
+      setProfile((prev) => (prev ? { ...prev, phoneNumber: e164Phone, phoneHash } : prev));
+    },
+    [firebaseUser, profile?.email, profile?.phoneHash]
+  );
+
+  const handleRequestPhoneChangeOtp = useCallback(
+    async (newE164Phone: string): Promise<boolean> => {
+      const current = auth.currentUser;
+      if (!current || !current.emailVerified) {
+        throw new Error('Please verify your account email before changing your phone number.');
+      }
+
+      // Check phone uniqueness before sending OTP
+      const availability = await checkPhoneAvailability(newE164Phone);
+      if (!availability.available) {
+        throw new Error(
+          'This phone number is already linked to another account. No two users can have the same phone number.'
+        );
+      }
+
+      const idToken = await current.getIdToken();
+      let resp: Response;
+      try {
+        resp = await fetch(buildApiUrl('/api/auth/phone-change/request-otp'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ newPhoneNumber: newE164Phone }),
+        });
+      } catch {
+        // Static hosting (e.g., GitHub Pages) has no OTP backend endpoint
+        return false;
+      }
+      const contentType = resp.headers.get('content-type') || '';
+      if (resp.status === 404 || !contentType.includes('application/json')) {
+        return false;
+      }
+      const data = (await resp.json().catch(() => ({}))) as { error?: string; sent?: boolean };
+      if (!resp.ok || !data.sent) {
+        throw new Error(data.error || 'Unable to send verification OTP to your email.');
+      }
+      return true;
+    },
+    [checkPhoneAvailability]
+  );
+
+  const handleVerifyAndSavePhoneChange = useCallback(
+    async (newE164Phone: string, otp: string): Promise<void> => {
+      const current = auth.currentUser;
+      if (!current || !current.emailVerified) {
+        throw new Error('Sign in with a verified email to update your phone number.');
+      }
+
+      // Re-verify uniqueness right before final verification & claim
+      const availability = await checkPhoneAvailability(newE164Phone);
+      if (!availability.available) {
+        throw new Error(
+          'This phone number is already linked to another account. No two users can have the same phone number.'
+        );
+      }
+
+      const idToken = await current.getIdToken();
+      const resp = await fetch(buildApiUrl('/api/auth/phone-change/verify-otp'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ newPhoneNumber: newE164Phone, otp }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as { error?: string; verified?: boolean };
+      if (!resp.ok || !data.verified) {
+        throw new Error(data.error || 'Invalid or expired verification code.');
+      }
+
+      await claimPhoneNumber(newE164Phone);
+    },
+    [checkPhoneAvailability, claimPhoneNumber]
+  );
+
+  const handleSetLoginPassword = useCallback(
+    async (newPassword: string): Promise<void> => {
+      const current = auth.currentUser;
+      if (!current || !current.email) {
+        throw new Error('Sign in first to configure a login password.');
+      }
+      const alreadyHasPassword = current.providerData.some((p) => p.providerId === 'password');
+      try {
+        if (alreadyHasPassword) {
+          await updatePassword(current, newPassword);
+        } else {
+          const cred = EmailAuthProvider.credential(current.email, newPassword);
+          await linkWithCredential(current, cred);
+        }
+        await current.reload();
+        setFirebaseUser(auth.currentUser);
+        if (profile?.phoneNumber) {
+          await claimPhoneNumber(profile.phoneNumber, 'password');
+        }
+      } catch (err) {
+        throw new Error(formatFirebaseAuthError(err));
+      }
+    },
+    [profile?.phoneNumber, claimPhoneNumber]
+  );
+
+  const handleSendSelfPasswordReset = useCallback(async (): Promise<void> => {
+    const emailToReset = firebaseUser?.email || profile?.email;
+    if (!emailToReset) {
+      throw new Error('No email address is linked to this account.');
+    }
+    try {
+      await sendPasswordResetEmail(auth, emailToReset);
+    } catch (err) {
+      throw new Error(formatFirebaseAuthError(err));
+    }
+  }, [firebaseUser?.email, profile?.email]);
+
+  const handleSwitchToExistingPhoneAccount = async (e164Phone: string, password: string) => {
+    const outcome = await handleCredentialSignIn(
+      { type: 'phone', phoneNumber: e164Phone },
+      password
+    );
+    if (!outcome.ok) {
+      if (outcome.needsPasswordSetup && outcome.maskedEmail) {
+        throw new Error(
+          `Account (${outcome.maskedEmail}) uses Google sign-in and has no password set yet. Use "Switch Google Account" or click "Forgot password?" to set one via email.`
+        );
+      }
+      throw new Error(outcome.message || 'Sign in failed.');
+    }
+    showToast('Signed in to your existing account');
+  };
+
+  const handleSendPhonePasswordReset = async (e164Phone: string): Promise<string> => {
+    const res = await handleSendPasswordReset({ type: 'phone', phoneNumber: e164Phone });
+    if (!res.ok) {
+      throw new Error(res.message || 'Unable to send password reset email.');
+    }
+    return res.maskedEmail || 'your email';
+  };
+
+  const handleSwitchToExistingGoogleAccount = async () => {
+    try {
+      googleProvider.setCustomParameters({ prompt: 'select_account' });
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      throw new Error(formatFirebaseAuthError(err));
     }
   };
 
@@ -559,29 +1787,353 @@ export default function App() {
     }
   };
 
+  const handleProfileNameSaved = async (newName: string) => {
+    if (!firebaseUser) return;
+    await Promise.all(
+      groups.map(async (grp) => {
+        try {
+          if (grp.ownerId === firebaseUser.uid) {
+            await updateDoc(doc(db, 'groups', grp.id), {
+              ownerDisplayName: newName,
+              updatedAt: serverTimestamp(),
+            });
+          } else if (grp.kind === 'direct') {
+            await updateDoc(doc(db, 'groups', grp.id), {
+              peerDisplayName: newName,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          const mSnap = await getDocs(
+            query(
+              collection(db, 'groups', grp.id, 'members'),
+              where('groupMemberUids', 'array-contains', firebaseUser.uid)
+            )
+          );
+          const mine = mSnap.docs.find((d) => (d.data() as GroupMember).uid === firebaseUser.uid);
+          if (mine && (mine.data() as GroupMember).displayName !== newName) {
+            await updateDoc(mine.ref, {
+              displayName: newName,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // Non-fatal if offline on another group
+        }
+      })
+    );
+  };
+
+  const handleProfileUpiSaved = async (newUpiId: string) => {
+    if (!firebaseUser) return;
+    await Promise.all(
+      groups.map(async (grp) => {
+        try {
+          const mSnap = await getDocs(
+            query(
+              collection(db, 'groups', grp.id, 'members'),
+              where('groupMemberUids', 'array-contains', firebaseUser.uid)
+            )
+          );
+          const mine = mSnap.docs.find((d) => (d.data() as GroupMember).uid === firebaseUser.uid);
+          if (mine && ((mine.data() as GroupMember).upiId || '') !== newUpiId) {
+            await updateDoc(mine.ref, {
+              upiId: newUpiId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // Non-fatal if offline on another group
+        }
+      })
+    );
+  };
+
+  const handleCompleteOnboarding = async (result: OnboardingResult) => {
+    let linkedPassword = false;
+    if (result.loginPassword && result.loginPassword.length >= 6 && auth.currentUser?.email) {
+      try {
+        const alreadyHasPassword = auth.currentUser.providerData.some(
+          (p) => p.providerId === 'password'
+        );
+        if (!alreadyHasPassword) {
+          await linkWithCredential(
+            auth.currentUser,
+            EmailAuthProvider.credential(auth.currentUser.email, result.loginPassword)
+          );
+          await auth.currentUser.reload();
+          setFirebaseUser(auth.currentUser);
+        }
+        linkedPassword = true;
+      } catch (err) {
+        throw new Error(formatFirebaseAuthError(err));
+      }
+    }
+
+    await claimPhoneNumber(result.phoneNumber, linkedPassword ? 'password' : undefined);
+    await handleUpdateProfile({
+      displayName: result.displayName,
+      photoUrl: result.photoUrl,
+      country: result.country,
+      defaultCurrency: result.defaultCurrency,
+      upiId: result.upiId,
+      expenseBiometricEnabled: result.expenseBiometricEnabled,
+      ...(result.webauthnCredentialId ? { webauthnCredentialId: result.webauthnCredentialId } : {}),
+      ...(result.pinHash ? { pinHash: result.pinHash } : {}),
+      onboardingCompleted: true,
+    });
+    if (result.displayName) {
+      await handleProfileNameSaved(result.displayName);
+    }
+    if (result.upiId) {
+      await handleProfileUpiSaved(result.upiId);
+    }
+    clearPendingSignupMeta();
+    setReplaySetupOpen(false);
+    if (repeatWelcomeChained) {
+      setRepeatWelcomeChained(false);
+      setActiveTab('overview');
+      setReplayTutorialOpen(true);
+    }
+    showToast('Account setup saved');
+  };
+
+  const requestExpenseBiometricVerification = useCallback(
+    (title: string, amount: number, currency: CurrencyCode): Promise<boolean> =>
+      new Promise((resolve) => {
+        if (expenseBioResolverRef.current) {
+          expenseBioResolverRef.current(false);
+        }
+        expenseBioResolverRef.current = resolve;
+        setPendingExpenseBio({ title, amount, currency });
+      }),
+    []
+  );
+
+  const resolveExpenseBiometric = useCallback((verified: boolean) => {
+    const resolver = expenseBioResolverRef.current;
+    expenseBioResolverRef.current = null;
+    setPendingExpenseBio(null);
+    if (resolver) resolver(verified);
+  }, []);
+
+  const handleRepeatAccountWelcome = () => {
+    setActiveTab('overview');
+    setRepeatWelcomeChained(true);
+    setReplaySetupOpen(true);
+  };
+
+  const handleReplayQuickTour = () => {
+    setActiveTab('overview');
+    setReplayTutorialOpen(true);
+  };
+
+  const handleFinishTutorial = async () => {
+    setReplayTutorialOpen(false);
+    if (profile && profile.tutorialSeen !== true) {
+      await handleUpdateProfile({ tutorialSeen: true });
+    }
+  };
+
+  const handleGroupDisplayCurrencyChange = async (nextCurrency: CurrencyCode) => {
+    if (!activeGroup || !profile) return;
+    const nextMap: Record<string, CurrencyCode> = {
+      ...(profile.groupCurrencies || {}),
+      [activeGroup.id]: nextCurrency,
+    };
+    await handleUpdateProfile({ groupCurrencies: nextMap });
+    showToast(`${activeGroupDisplayName} display currency set to ${nextCurrency}`);
+  };
+
+  const handleTogglePinGroup = async (grp: ExpenseGroup) => {
+    if (!profile) return;
+    const currentPinned = Array.isArray(profile.pinnedGroupIds) ? profile.pinnedGroupIds : [];
+    const alreadyPinned = currentPinned.includes(grp.id);
+    const nextPinned = alreadyPinned
+      ? currentPinned.filter((id) => id !== grp.id)
+      : [grp.id, ...currentPinned.filter((id) => id !== grp.id)].slice(0, 100);
+    // Optimistically update local profile immediately for instant UI responsiveness
+    setProfile((prev) => (prev ? { ...prev, pinnedGroupIds: nextPinned } : prev));
+    await handleUpdateProfile({ pinnedGroupIds: nextPinned });
+  };
+
+  const openEditGroupModal = (grp: ExpenseGroup) => {
+    setEditingGroup(grp);
+    setEditGroupName(grp.name);
+    const parsedRange = parseTripDateRange(grp.tripDate);
+    setEditGroupTripStartDate(parsedRange.startDate);
+    setEditGroupTripEndDate(parsedRange.endDate);
+    setEditGroupError(null);
+  };
+
+  const handleSaveGroupEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !editingGroup || editingGroup.ownerId !== firebaseUser.uid) return;
+    const cleanedName = editGroupName.trim().slice(0, 100);
+    if (!cleanedName) return;
+    if (
+      editingGroup.kind === 'trip' &&
+      editGroupTripStartDate &&
+      editGroupTripEndDate &&
+      editGroupTripEndDate < editGroupTripStartDate
+    ) {
+      setEditGroupError('End date must be on or after the start date.');
+      return;
+    }
+    setEditGroupError(null);
+    setSavingGroupEdit(true);
+    try {
+      const patch: Record<string, unknown> = {
+        name: cleanedName,
+        updatedAt: serverTimestamp(),
+      };
+      if (editingGroup.kind === 'trip') {
+        patch.tripDate = encodeTripDateRange(editGroupTripStartDate, editGroupTripEndDate).slice(
+          0,
+          40
+        );
+      }
+      await updateDoc(doc(db, 'groups', editingGroup.id), patch);
+      setEditingGroup(null);
+      showToast(`Updated "${cleanedName}"`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `groups/${editingGroup.id}`);
+    } finally {
+      setSavingGroupEdit(false);
+    }
+  };
+
+  const handleToggleArchiveGroup = async (group: ExpenseGroup) => {
+    if (!firebaseUser || group.ownerId !== firebaseUser.uid) return;
+    setArchivingGroup(true);
+    try {
+      const nextArchived = !group.archived;
+      await updateDoc(doc(db, 'groups', group.id), {
+        archived: nextArchived,
+        updatedAt: serverTimestamp(),
+      });
+      if (nextArchived) {
+        setShowArchivedInSidebar(true);
+      }
+      showToast(
+        nextArchived
+          ? `Archived "${group.name}"`
+          : `Unarchived "${group.name}"`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `groups/${group.id}`);
+    } finally {
+      setArchivingGroup(false);
+    }
+  };
+
+  const handleConfirmDeleteGroup = async () => {
+    if (!firebaseUser || !groupPendingDelete || groupPendingDelete.ownerId !== firebaseUser.uid) return;
+    const target = groupPendingDelete;
+    setDeletingGroup(true);
+    try {
+      // Delete subcollection documents first while group doc exists so isGroupOwner() passes
+      const [membersSnap, expensesSnap, settlementsSnap, messagesSnap] = await Promise.all([
+        getDocs(
+          query(
+            collection(db, 'groups', target.id, 'members'),
+            where('groupMemberUids', 'array-contains', firebaseUser.uid)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, 'groups', target.id, 'expenses'),
+            where('groupMemberUids', 'array-contains', firebaseUser.uid)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, 'groups', target.id, 'settlements'),
+            where('groupMemberUids', 'array-contains', firebaseUser.uid)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, 'groups', target.id, 'messages'),
+            where('groupMemberUids', 'array-contains', firebaseUser.uid)
+          )
+        ),
+      ]);
+
+      const nonMessageRefs = [
+        ...expensesSnap.docs.map((d) => d.ref),
+        ...settlementsSnap.docs.map((d) => d.ref),
+        ...membersSnap.docs.map((d) => d.ref),
+      ];
+
+      for (let i = 0; i < nonMessageRefs.length; i += 400) {
+        const batch = writeBatch(db);
+        nonMessageRefs.slice(i, i + 400).forEach((r) => batch.delete(r));
+        await batch.commit();
+      }
+
+      // Clean up invite lookup document if present
+      if (target.inviteCode) {
+        try {
+          await deleteDoc(doc(db, 'invites', target.inviteCode));
+        } catch {
+          // Ignore if invite doc was already removed
+        }
+      }
+
+      // Atomically delete group messages together with the parent group doc
+      // (satisfies !existsAfter(groups/groupId) in firestore.rules)
+      const messageRefs = messagesSnap.docs.map((d) => d.ref);
+      const finalBatch = writeBatch(db);
+      messageRefs.slice(0, 399).forEach((r) => finalBatch.delete(r));
+      finalBatch.delete(doc(db, 'groups', target.id));
+      await finalBatch.commit();
+
+      // Remove deleted group's currency override and pin entry if stored
+      const profilePatch: Partial<UserProfile> = {};
+      if (profile?.groupCurrencies && target.id in profile.groupCurrencies) {
+        const nextCurrencies = { ...profile.groupCurrencies };
+        delete nextCurrencies[target.id];
+        profilePatch.groupCurrencies = nextCurrencies;
+      }
+      if (profile?.pinnedGroupIds && profile.pinnedGroupIds.includes(target.id)) {
+        profilePatch.pinnedGroupIds = profile.pinnedGroupIds.filter((id) => id !== target.id);
+      }
+      if (Object.keys(profilePatch).length > 0) {
+        handleUpdateProfile(profilePatch).catch(() => {});
+      }
+
+      setGroupPendingDelete(null);
+      showToast(`Deleted "${target.name}"`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `groups/${target.id}`);
+    } finally {
+      setDeletingGroup(false);
+    }
+  };
+
   const handleCreateGroup = async (payload: {
     name: string;
     kind: GroupKind;
+    tripDate?: string;
     baseCurrency: CurrencyCode;
     budgetLimit: number;
-    companions: string[];
   }) => {
     if (!firebaseUser || !profile) return;
     const groupId = makeId('grp');
     const inviteCode = makeInviteCode(payload.name);
-    const { rawBase64, fingerprint } = await generateGroupKey();
-    await saveGroupKeyLocally(groupId, rawBase64);
 
     const groupDoc: ExpenseGroup = {
       id: groupId,
       ownerId: firebaseUser.uid,
+      ownerDisplayName: profile.displayName,
       memberUids: [firebaseUser.uid],
       kind: payload.kind,
       name: payload.name,
+      ...(payload.tripDate ? { tripDate: payload.tripDate.slice(0, 40) } : {}),
+      archived: false,
       baseCurrency: payload.baseCurrency,
       budgetLimit: payload.budgetLimit,
       inviteCode,
-      keyFingerprint: fingerprint,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -610,38 +2162,124 @@ export default function App() {
       updatedAt: serverTimestamp(),
     });
 
-    payload.companions.forEach((compName) => {
-      const mId = makeId('mem');
-      batch.set(doc(db, 'groups', groupId, 'members', mId), {
-        id: mId,
-        groupId,
-        groupMemberUids: [firebaseUser.uid],
-        uid: '',
-        role: 'companion',
-        displayName: compName,
-        upiId: '',
-        createdBy: firebaseUser.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    try {
+      await batch.commit();
+      setActiveGroupId(groupId);
+      setActiveTab('overview');
+      setMobileSidebarOpen(false);
+      showToast(`Created group "${payload.name}"`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `groups/${groupId}`);
+    }
+  };
+
+  const handleCreateDirectContact = async (payload: {
+    personName: string;
+    upiId: string;
+    baseCurrency: CurrencyCode;
+  }): Promise<{ groupId: string; inviteCode: string; personName: string } | null> => {
+    if (!firebaseUser || !profile) return null;
+    const groupId = makeId('grp');
+    const inviteCode = makeInviteCode(payload.personName);
+
+    const groupDoc: ExpenseGroup = {
+      id: groupId,
+      ownerId: firebaseUser.uid,
+      ownerDisplayName: profile.displayName,
+      memberUids: [firebaseUser.uid],
+      kind: 'direct',
+      name: payload.personName,
+      archived: false,
+      baseCurrency: payload.baseCurrency,
+      budgetLimit: 0,
+      inviteCode,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'groups', groupId), groupDoc);
+    batch.set(doc(db, 'invites', inviteCode), {
+      code: inviteCode,
+      groupId,
+      groupName: payload.personName,
+      createdBy: firebaseUser.uid,
+      createdAt: serverTimestamp(),
+    });
+
+    const ownerMemberId = makeId('mem');
+    batch.set(doc(db, 'groups', groupId, 'members', ownerMemberId), {
+      id: ownerMemberId,
+      groupId,
+      groupMemberUids: [firebaseUser.uid],
+      uid: firebaseUser.uid,
+      role: 'owner',
+      displayName: profile.displayName,
+      upiId: profile.upiId || '',
+      createdBy: firebaseUser.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    const contactMemberId = makeId('mem');
+    batch.set(doc(db, 'groups', groupId, 'members', contactMemberId), {
+      id: contactMemberId,
+      groupId,
+      groupMemberUids: [firebaseUser.uid],
+      uid: '',
+      role: 'companion',
+      displayName: payload.personName,
+      upiId: payload.upiId,
+      createdBy: firebaseUser.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     });
 
     try {
       await batch.commit();
       setActiveGroupId(groupId);
-      setKeyRefreshTick((t) => t + 1);
-      showToast(`Created encrypted group "${payload.name}"`);
+      setActiveTab('overview');
+      setMobileSidebarOpen(false);
+      showToast(`Created 1-to-1 ledger with ${payload.personName}`);
+      return { groupId, inviteCode, personName: payload.personName };
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `groups/${groupId}`);
+      return null;
     }
+  };
+
+  const handleSendMessage = async (text: string) => {
+    if (!firebaseUser || !profile || !activeGroup) return;
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    const msgId = makeId('msg');
+    try {
+      await setDoc(doc(db, 'groups', activeGroup.id, 'messages', msgId), {
+        id: msgId,
+        groupId: activeGroup.id,
+        groupMemberUids: activeGroup.memberUids,
+        senderUid: firebaseUser.uid,
+        senderName: profile.displayName,
+        text: trimmed.slice(0, 2000),
+        sentAtMs: Date.now(),
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `groups/${activeGroup.id}/messages/${msgId}`);
+    }
+  };
+
+  const handleRemindRecipientInChat = async (recipientName: string) => {
+    await handleSendMessage(
+      `Hi ${recipientName}, please add your UPI ID in Settings so I can settle our balance via UPI QR.`
+    );
+    showToast(`Sent UPI reminder to ${recipientName} in Chat`);
   };
 
   const handleLoadGoaDemo = async () => {
     if (!firebaseUser || !profile) return;
     const groupId = makeId('grp');
     const inviteCode = makeInviteCode('GOA');
-    const { key, rawBase64, fingerprint } = await generateGroupKey();
-    await saveGroupKeyLocally(groupId, rawBase64);
 
     const ownerId = makeId('mem');
     const aaravId = makeId('mem');
@@ -652,13 +2290,15 @@ export default function App() {
     batch.set(doc(db, 'groups', groupId), {
       id: groupId,
       ownerId: firebaseUser.uid,
+      ownerDisplayName: profile.displayName,
       memberUids: [firebaseUser.uid],
       kind: 'trip',
       name: 'Goa Coast Escape',
+      tripDate: '2026-10-18..2026-10-22',
+      archived: false,
       baseCurrency: 'INR',
       budgetLimit: 45000,
       inviteCode,
-      keyFingerprint: fingerprint,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -671,7 +2311,7 @@ export default function App() {
     });
 
     const seedMembers = [
-      { id: ownerId, uid: firebaseUser.uid, role: 'owner', name: profile.displayName, upi: profile.upiId || 'you@okaxis' },
+      { id: ownerId, uid: firebaseUser.uid, role: 'owner', name: profile.displayName, upi: profile.upiId || '' },
       { id: aaravId, uid: '', role: 'companion', name: 'Aarav', upi: 'aarav@okicici' },
       { id: meeraId, uid: '', role: 'companion', name: 'Meera', upi: 'meera@ybl' },
       { id: kabirId, uid: '', role: 'companion', name: 'Kabir', upi: 'kabir@okhdfcbank' },
@@ -746,10 +2386,6 @@ export default function App() {
     for (const item of demoExpenses) {
       const expId = makeId('exp');
       const each = Number((item.amount / 4).toFixed(2));
-      const enc = await encryptPayload<EncryptedExpenseData>(key, {
-        title: item.title,
-        notes: item.notes,
-      });
       batch.set(doc(db, 'groups', groupId, 'expenses', expId), {
         id: expId,
         groupId,
@@ -768,8 +2404,8 @@ export default function App() {
         },
         category: item.cat,
         expenseDate: item.date,
-        encryptedPayload: enc.ciphertext,
-        encryptedIv: enc.iv,
+        title: item.title,
+        notes: item.notes,
         fallbackTitle: item.title,
         createdBy: firebaseUser.uid,
         createdAt: serverTimestamp(),
@@ -780,15 +2416,27 @@ export default function App() {
     try {
       await batch.commit();
       setActiveGroupId(groupId);
-      setKeyRefreshTick((t) => t + 1);
-      showToast('Loaded encrypted Goa Coast Escape trip');
+      setActiveTab('overview');
+      showToast('Loaded Goa Coast Escape sample trip');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `groups/${groupId}`);
     }
   };
 
-  const handleJoinGroup = async (inviteCode: string, optionalKey?: string) => {
+  const handleJoinGroup = async (rawInviteCode: string) => {
     if (!firebaseUser || !profile) return;
+    const inviteCode = extractInviteCode(rawInviteCode);
+    const alreadyMemberGroup = groups.find(
+      (g) => g.inviteCode.toUpperCase() === inviteCode.toUpperCase()
+    );
+    if (alreadyMemberGroup) {
+      setActiveGroupId(alreadyMemberGroup.id);
+      setActiveTab('overview');
+      setMobileSidebarOpen(false);
+      showToast(`Opened "${getGroupDisplayName(alreadyMemberGroup)}"`);
+      return;
+    }
+
     const invRef = doc(db, 'invites', inviteCode);
     const invSnap = await getDoc(invRef);
     if (!invSnap.exists()) {
@@ -796,21 +2444,30 @@ export default function App() {
     }
     const { groupId, groupName } = invSnap.data() as { groupId: string; groupName: string };
 
-    if (optionalKey) {
-      await importGroupKeyFromBase64(optionalKey);
-      await saveGroupKeyLocally(groupId, optionalKey);
-    }
-
     await updateDoc(doc(db, 'groups', groupId), {
       memberUids: arrayUnion(firebaseUser.uid),
+      peerDisplayName: profile.displayName.slice(0, 80),
       updatedAt: serverTimestamp(),
     });
+
+    let allMemberUids: string[] = [firebaseUser.uid];
+    try {
+      const updatedGroupSnap = await getDoc(doc(db, 'groups', groupId));
+      if (updatedGroupSnap.exists()) {
+        const gData = updatedGroupSnap.data() as ExpenseGroup;
+        if (Array.isArray(gData.memberUids) && gData.memberUids.length > 0) {
+          allMemberUids = gData.memberUids;
+        }
+      }
+    } catch {
+      // Fallback to own uid
+    }
 
     const memberId = makeId('mem');
     await setDoc(doc(db, 'groups', groupId, 'members', memberId), {
       id: memberId,
       groupId,
-      groupMemberUids: [firebaseUser.uid],
+      groupMemberUids: allMemberUids,
       uid: firebaseUser.uid,
       role: 'member',
       displayName: profile.displayName,
@@ -821,7 +2478,8 @@ export default function App() {
     });
 
     setActiveGroupId(groupId);
-    setKeyRefreshTick((t) => t + 1);
+    setActiveTab('overview');
+    setMobileSidebarOpen(false);
     showToast(`Joined "${groupName}"`);
   };
 
@@ -863,22 +2521,23 @@ export default function App() {
     category: ExpenseCategory;
     expenseDate: string;
     notes: string;
-  }) => {
-    if (!firebaseUser || !activeGroup) return;
-    let rawKey = await getGroupKeyLocally(activeGroup.id);
-    if (!rawKey) {
-      const gen = await generateGroupKey();
-      rawKey = gen.rawBase64;
-      await saveGroupKeyLocally(activeGroup.id, rawKey);
-    }
-    const { key } = await importGroupKeyFromBase64(rawKey);
-    const enc = await encryptPayload<EncryptedExpenseData>(key, {
-      title: payload.title,
-      notes: payload.notes,
-    });
-
+  }): Promise<boolean> => {
+    if (!firebaseUser || !activeGroup) return false;
+    const cleanTitle = payload.title.trim().slice(0, 120);
+    const cleanNotes = payload.notes.trim().slice(0, 1000);
     const expId = payload.id || makeId('exp');
     const expRef = doc(db, 'groups', activeGroup.id, 'expenses', expId);
+
+    if (!payload.id && profile?.expenseBiometricEnabled) {
+      const verified = await requestExpenseBiometricVerification(
+        cleanTitle,
+        payload.amount,
+        payload.currency
+      );
+      if (!verified) {
+        return false;
+      }
+    }
 
     try {
       if (payload.id) {
@@ -892,13 +2551,13 @@ export default function App() {
           splits: payload.splits,
           category: payload.category,
           expenseDate: payload.expenseDate,
-          encryptedPayload: enc.ciphertext,
-          encryptedIv: enc.iv,
-          fallbackTitle: payload.title.slice(0, 120),
+          title: cleanTitle,
+          notes: cleanNotes,
+          fallbackTitle: cleanTitle,
           groupMemberUids: activeGroup.memberUids,
           updatedAt: serverTimestamp(),
         });
-        showToast('Updated encrypted expense');
+        showToast('Updated expense');
       } else {
         await setDoc(expRef, {
           id: expId,
@@ -913,17 +2572,25 @@ export default function App() {
           splits: payload.splits,
           category: payload.category,
           expenseDate: payload.expenseDate,
-          encryptedPayload: enc.ciphertext,
-          encryptedIv: enc.iv,
-          fallbackTitle: payload.title.slice(0, 120),
+          title: cleanTitle,
+          ...(cleanNotes ? { notes: cleanNotes } : {}),
+          fallbackTitle: cleanTitle,
           createdBy: firebaseUser.uid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        showToast(isOnline ? 'Saved & synced encrypted expense' : 'Saved offline — queued for sync');
+        showToast(
+          isOnline
+            ? profile?.expenseBiometricEnabled
+              ? 'Verified & saved expense'
+              : 'Saved & synced expense'
+            : 'Saved offline — queued for sync'
+        );
       }
+      return true;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `groups/${activeGroup.id}/expenses/${expId}`);
+      return false;
     }
   };
 
@@ -949,16 +2616,7 @@ export default function App() {
     memo: string;
   }) => {
     if (!firebaseUser || !activeGroup) return;
-    const rawKey = await getGroupKeyLocally(activeGroup.id);
-    let encryptedMemo = '';
-    let encryptedMemoIv = '';
-    if (rawKey) {
-      const { key } = await importGroupKeyFromBase64(rawKey);
-      const enc = await encryptPayload(key, { memo: payload.memo });
-      encryptedMemo = enc.ciphertext;
-      encryptedMemoIv = enc.iv;
-    }
-
+    const cleanMemo = payload.memo.trim().slice(0, 300);
     const stId = makeId('stl');
     try {
       await setDoc(doc(db, 'groups', activeGroup.id, 'settlements', stId), {
@@ -974,11 +2632,11 @@ export default function App() {
         method: payload.method,
         status: 'completed',
         transactionRef: payload.transactionRef,
-        ...(encryptedMemo ? { encryptedMemo, encryptedMemoIv } : {}),
+        ...(cleanMemo ? { memo: cleanMemo } : {}),
         createdBy: firebaseUser.uid,
         createdAt: serverTimestamp(),
       });
-      showToast('Settlement recorded');
+      showToast('UPI settlement recorded');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `groups/${activeGroup.id}/settlements/${stId}`);
     }
@@ -1005,8 +2663,8 @@ export default function App() {
       : `${activeGroup.name} balances are settled`;
     const message = firstDebt
       ? `${firstDebt.fromName} owes ${firstDebt.toName} ${formatMoney(
-          convertCurrency(firstDebt.amountBase, activeGroup.baseCurrency, accountCurrency),
-          accountCurrency
+          convertCurrency(firstDebt.amountBase, activeGroup.baseCurrency, activeDisplayCurrency),
+          activeDisplayCurrency
         )}.`
       : 'All group members are currently squared up.';
 
@@ -1048,108 +2706,497 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#090D16]">
-        <div className="w-8 h-8 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
+      <div className="min-h-dvh flex items-center justify-center bg-slate-50 dark:bg-[#090D16]">
+        <div className="w-8 h-8 rounded-full border-2 border-emerald-700 dark:border-emerald-400 border-t-transparent animate-spin" />
       </div>
     );
   }
 
-  if (!firebaseUser || !profile) {
+  if (!firebaseUser || !firebaseUser.emailVerified || !profile) {
+    const unverifiedEmail =
+      firebaseUser && !firebaseUser.emailVerified
+        ? firebaseUser.email || 'your email address'
+        : null;
     return (
       <AuthGate
         onSignIn={handleGoogleSignIn}
+        onCredentialSignIn={handleCredentialSignIn}
+        onEmailSignUp={handleEmailSignUp}
+        onSendPasswordReset={handleSendPasswordReset}
+        unverifiedUserEmail={unverifiedEmail}
+        onCheckEmailVerified={handleCheckEmailVerified}
+        onResendVerificationEmail={handleResendVerificationEmail}
+        onCancelUnverifiedSignOut={handleCancelUnverifiedSignOut}
         theme={theme}
         onThemeChange={setTheme}
         error={authError}
+        pendingInvite={pendingInvite}
       />
     );
   }
 
-  if (!vaultUnlocked && profile.biometricEnabled && (profile.webauthnCredentialId || profile.pinHash)) {
-    return (
-      <BiometricLockScreen
-        uid={firebaseUser.uid}
-        userName={profile.displayName}
-        webauthnCredentialId={profile.webauthnCredentialId}
-        pinHash={profile.pinHash}
-        onUnlock={() => setVaultUnlocked(true)}
-        onSignOut={() => signOut(auth)}
-      />
-    );
-  }
+  const hasPasswordProvider = firebaseUser.providerData.some((p) => p.providerId === 'password');
 
   const myBalance = balances.find((b) => b.memberId === currentUserMember?.id);
   const myNetDisplay = activeGroup && myBalance
+    ? convertCurrency(myBalance.netBalanceBase, activeGroup.baseCurrency, activeDisplayCurrency)
+    : 0;
+  const myNetAccount = activeGroup && myBalance
     ? convertCurrency(myBalance.netBalanceBase, activeGroup.baseCurrency, accountCurrency)
     : 0;
   const totalSpendDisplay = activeGroup
+    ? convertCurrency(totalGroupSpendBase, activeGroup.baseCurrency, activeDisplayCurrency)
+    : 0;
+  const totalSpendAccount = activeGroup
     ? convertCurrency(totalGroupSpendBase, activeGroup.baseCurrency, accountCurrency)
     : 0;
   const budgetDisplay = activeGroup
-    ? convertCurrency(activeGroup.budgetLimit, activeGroup.baseCurrency, accountCurrency)
+    ? convertCurrency(activeGroup.budgetLimit, activeGroup.baseCurrency, activeDisplayCurrency)
     : 0;
+  const isGroupCreator = !!activeGroup && activeGroup.ownerId === firebaseUser.uid;
+  const activeGroupTripDateLabel = activeGroup
+    ? resolveGroupTripDateLabel(activeGroup, decryptedExpenses)
+    : '';
+  const overviewAvailableYears = Array.from(
+    new Set(
+      decryptedExpenses
+        .map((e) => e.expenseDate.slice(0, 4))
+        .filter((yr) => /^\d{4}$/.test(yr))
+    )
+  ).sort().reverse();
+  const overviewYearOptions = [
+    { value: 'all', label: 'All Years' },
+    ...overviewAvailableYears.map((yr) => ({ value: yr, label: yr })),
+  ];
+  const overviewMonthlyExpenses =
+    activeGroup && activeGroup.kind !== 'trip' && overviewYearFilter !== 'all'
+      ? decryptedExpenses.filter((e) => e.expenseDate.startsWith(overviewYearFilter))
+      : decryptedExpenses;
+  const foreignCurrency: CurrencyCode | null = activeGroup
+    ? activeDisplayCurrency !== accountCurrency
+      ? activeDisplayCurrency
+      : activeGroup.baseCurrency !== accountCurrency
+      ? activeGroup.baseCurrency
+      : null
+    : null;
+  const showTravelAccountConversion =
+    !!activeGroup && activeGroup.kind === 'trip' && activeDisplayCurrency !== accountCurrency;
+  const showSetupWizard = profile.onboardingCompleted !== true || replaySetupOpen;
+  const showWelcomeTutorial =
+    !showSetupWizard && ((profile.tutorialSeen !== true && !!activeGroup) || replayTutorialOpen);
 
-  const navItems: { id: WorkspaceTab; label: string; Icon: React.FC<{ className?: string }> }[] = [
+  const AccountCurrencyNavIcon: React.FC<{ className?: string }> = ({ className }) => (
+    <CurrencyIcon currency={accountCurrency} className={className} />
+  );
+
+  const primaryNavItems: { id: 'overview' | 'expenses' | 'analytics' | 'chat'; label: string; Icon: React.FC<{ className?: string }> }[] = [
     { id: 'overview', label: 'Overview', Icon: LayoutDashboard },
-    { id: 'expenses', label: 'Expenses', Icon: Receipt },
+    { id: 'expenses', label: 'Expenses', Icon: AccountCurrencyNavIcon },
     { id: 'analytics', label: 'Analytics', Icon: PieChart },
-    { id: 'security', label: 'Security', Icon: Shield },
+    { id: 'chat', label: 'Chat', Icon: MessageSquare },
   ];
 
+  const currencySelectOptions = CURRENCY_LIST.map((c) => ({
+    value: c.code,
+    label: `${c.code} (${c.symbol}) — ${c.name}`,
+  }));
+
+  const categoryFilterOptions = [
+    { value: 'all', label: 'All Categories' },
+    ...Object.entries(CATEGORY_LABELS).map(([k, v]) => ({ value: k, label: v })),
+  ];
+
+  const userPhoto = profile.photoUrl || firebaseUser.photoURL;
+  const userInitials = (profile.displayName || profile.email || 'U')
+    .split(' ')
+    .map((p) => p[0])
+    .join('')
+    .toUpperCase()
+    .slice(0, 2);
+
+  const isGroupWorkspacePage = activeTab !== 'settings' && activeTab !== 'profile';
+
+  const renderGroupListButton = (grp: ExpenseGroup, isMobileDrawer: boolean) => {
+    const isActive = grp.id === activeGroupId && isGroupWorkspacePage;
+    const grpCurrency = profile.groupCurrencies?.[grp.id] || grp.baseCurrency;
+    const labelName = getGroupDisplayName(grp);
+    const isPinned = pinnedGroupSet.has(grp.id);
+    return (
+      <div
+        key={grp.id}
+        className={`w-full min-h-[40px] rounded-xl flex items-center gap-0.5 transition-colors ${
+          isActive
+            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900 font-semibold'
+            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900 border border-transparent'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setActiveGroupId(grp.id);
+            if (!isGroupWorkspacePage) setActiveTab('overview');
+            if (isMobileDrawer) setMobileSidebarOpen(false);
+          }}
+          className="flex-1 min-w-0 min-h-[40px] pl-3 pr-1 py-2 text-left flex items-center justify-between gap-2 cursor-pointer"
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            {grp.archived ? (
+              <Archive className="w-4 h-4 shrink-0 text-slate-400 dark:text-slate-500" />
+            ) : grp.kind === 'direct' ? (
+              <UserIcon className="w-4 h-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+            ) : grp.kind === 'trip' ? (
+              <Plane className="w-4 h-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+            ) : (
+              <Home className="w-4 h-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+            )}
+            <span className={`text-xs truncate ${grp.archived ? 'text-slate-500 dark:text-slate-400' : ''}`}>
+              {labelName}
+            </span>
+          </span>
+          <span className="font-mono text-[11px] text-slate-400 shrink-0">
+            {grpCurrency}
+          </span>
+        </button>
+
+        {!grp.archived && (
+          <button
+            type="button"
+            onClick={() => handleTogglePinGroup(grp)}
+            aria-label={isPinned ? `Unpin ${labelName}` : `Pin ${labelName} to top`}
+            aria-pressed={isPinned}
+            title={isPinned ? 'Pinned to top — click to unpin' : 'Pin to top'}
+            className="min-h-[36px] min-w-[30px] pr-2 pl-1 flex items-center justify-center rounded-r-xl transition-transform active:scale-90 cursor-pointer shrink-0"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              className={`w-4 h-4 transition-colors ${
+                isPinned
+                  ? 'text-[#FF5A5F]'
+                  : 'text-slate-300 dark:text-slate-600 hover:text-slate-400 dark:hover:text-slate-400'
+              }`}
+              fill={isPinned ? 'currentColor' : 'none'}
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M12 20.6c-.35 0-.7-.13-.97-.37C7.1 16.72 3.25 13.43 3.25 9.2c0-2.95 2.3-5.2 5.15-5.2 1.56 0 2.97.72 3.6 1.92.63-1.2 2.04-1.92 3.6-1.92 2.85 0 5.15 2.25 5.15 5.2 0 4.23-3.85 7.52-7.78 11.03-.27.24-.62.37-.97.37Z" />
+            </svg>
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const renderSidebarBody = (isMobileDrawer: boolean) => (
+    <div className="flex flex-col h-full min-h-0">
+      {/* User Profile Card + Full-Screen Payment QR Button */}
+      <div className="flex items-stretch gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('profile');
+            if (isMobileDrawer) setMobileSidebarOpen(false);
+          }}
+          className={`flex-1 min-w-0 text-left flex items-center gap-3 p-2.5 rounded-xl border transition-colors cursor-pointer ${
+            activeTab === 'profile'
+              ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-900'
+              : 'bg-slate-100/80 dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-emerald-700/40 dark:hover:border-emerald-400/40'
+          }`}
+          title="View profile and overall analytics"
+        >
+          {userPhoto && !avatarFailed ? (
+            <img
+              src={userPhoto}
+              alt={profile.displayName}
+              referrerPolicy="no-referrer"
+              onError={() => setAvatarFailed(true)}
+              className="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+            />
+          ) : (
+            <div className="w-10 h-10 rounded-full bg-emerald-700 dark:bg-emerald-400 text-white dark:text-slate-950 font-display text-xs font-bold flex items-center justify-center shrink-0">
+              {userInitials}
+            </div>
+          )}
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+              {profile.displayName}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              {profile.email}
+            </p>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (isMobileDrawer) setMobileSidebarOpen(false);
+            setShowFullScreenQr(true);
+          }}
+          className="min-w-[46px] px-2.5 rounded-xl bg-slate-100/80 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-700/40 dark:hover:border-emerald-400/40 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+          aria-label="View payment QR code in full screen"
+          title="View payment QR code"
+        >
+          <QrCode className="w-5 h-5" />
+        </button>
+      </div>
+
+      {/* Single Smooth Scrollable Workspace List (No Visible Scrollbar) */}
+      <div className="mt-4 flex-1 min-h-0 seamless-scroll pr-0.5 space-y-5">
+        {/* Trips & Households */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Trips &amp; Households
+            </span>
+            <span className="font-mono text-[11px] text-slate-400">
+              {activeSharedGroups.length}
+            </span>
+          </div>
+
+          <div className="space-y-1">
+            {activeSharedGroups.length > 0 ? (
+              activeSharedGroups.map((grp) => renderGroupListButton(grp, isMobileDrawer))
+            ) : (
+              <p className="text-xs text-slate-500 dark:text-slate-400 px-1 py-1.5">
+                No active trips or households yet.
+              </p>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileSidebarOpen(false);
+              setShowGroupModal(true);
+            }}
+            className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-emerald-700 dark:text-emerald-400 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Create or Join Group</span>
+          </button>
+        </div>
+
+        {/* Non-Group (1-to-1 Individuals) */}
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Non-Group
+            </span>
+            <span className="font-mono text-[11px] text-slate-400">
+              {activeDirectContacts.length}
+            </span>
+          </div>
+
+          <div className="space-y-1">
+            {activeDirectContacts.length > 0 ? (
+              activeDirectContacts.map((contact) => renderGroupListButton(contact, isMobileDrawer))
+            ) : (
+              <p className="text-xs text-slate-500 dark:text-slate-400 px-1 py-1.5">
+                Track 1-to-1 expenses with friends outside groups.
+              </p>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileSidebarOpen(false);
+              setShowInviteIndividualModal(true);
+            }}
+            className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-emerald-700 dark:text-emerald-400 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>Invite Friends</span>
+          </button>
+        </div>
+
+        {/* Archived Groups & Direct Ledgers */}
+        {archivedGroups.length > 0 && (
+          <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800/80">
+            <button
+              type="button"
+              onClick={() => setShowArchivedInSidebar((v) => !v)}
+              className="w-full px-2 py-1.5 rounded-lg text-left flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <Archive className="w-3.5 h-3.5" />
+                <span>Archived ({archivedGroups.length})</span>
+              </span>
+              {showArchivedInSidebar ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+            </button>
+            {showArchivedInSidebar && (
+              <div className="mt-1 space-y-1">
+                {archivedGroups.map((grp) => renderGroupListButton(grp, isMobileDrawer))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Settings Button */}
+      <div className="pt-3 mt-3 border-t border-slate-200 dark:border-slate-800 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('settings');
+            setMobileSidebarOpen(false);
+          }}
+          className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+            activeTab === 'settings'
+              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900 font-semibold'
+              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900 border border-transparent font-medium'
+          }`}
+        >
+          <span className="flex items-center gap-2.5 text-xs">
+            <Settings className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+            <span>Settings</span>
+          </span>
+        </button>
+      </div>
+
+      {/* Footer: StormLabs Logo + Sync + Sign Out */}
+      <div className="pt-3 mt-3 border-t border-slate-200 dark:border-slate-800 shrink-0">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="inline-flex items-center shrink-0 pointer-events-none select-none">
+            <img
+              src={`${(import.meta.env.BASE_URL || '/').replace(/\/?$/, '/')}stormlabs-dark.png`}
+              alt="StormLabs"
+              className="h-3.5 w-auto object-contain dark:hidden"
+              draggable={false}
+            />
+            <img
+              src={`${(import.meta.env.BASE_URL || '/').replace(/\/?$/, '/')}stormlabs-light.png`}
+              alt="StormLabs"
+              className="h-3.5 w-auto object-contain hidden dark:block"
+              draggable={false}
+            />
+          </span>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <span
+              className={`inline-flex items-center gap-1 whitespace-nowrap font-medium ${
+                isOnline
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-red-600 dark:text-red-400'
+              }`}
+              title={
+                !isOnline
+                  ? 'Offline — changes queued locally'
+                  : hasPendingSync
+                  ? 'Syncing changes...'
+                  : 'Synced live'
+              }
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  isOnline && hasPendingSync ? 'animate-spin' : ''
+                }`}
+              />
+              <span>Sync</span>
+            </span>
+
+            <button
+              type="button"
+              onClick={() => signOut(auth)}
+              className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              title="Sign out"
+            >
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              <span>Sign out</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#090D16] text-slate-900 dark:text-slate-100">
-      {/* Desktop Top Bar (Strict 3-Zone Contract) */}
-      <header className="hidden lg:flex items-center justify-between gap-8 px-6 h-16 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md sticky top-0 z-30 no-print">
+    <div className="h-dvh overflow-hidden print:h-auto print:overflow-visible flex flex-col bg-slate-50 dark:bg-[#090D16] text-slate-900 dark:text-slate-100">
+      {/* Desktop Top Bar (Always Visible, Strict 3-Zone Contract) */}
+      <header className="hidden lg:flex items-center justify-between gap-8 px-6 h-16 shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md z-30 no-print">
         <a
           href="#top"
           onClick={(e) => {
             e.preventDefault();
             setActiveTab('overview');
           }}
-          className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+          aria-label="PaySplitr Home"
+          className="inline-flex items-center shrink-0"
         >
-          SplitLedger
+          <BrandLogo className="h-7" />
         </a>
 
-        <nav className="flex items-center gap-6" aria-label="Primary workspace navigation">
-          {navItems.map(({ id, label }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveTab(id)}
-              className={`text-sm font-medium whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
-                activeTab === id
-                  ? 'border-emerald-600 text-slate-900 dark:text-white'
-                  : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
+        {isGroupWorkspacePage && activeGroup && (
+          <nav className="flex items-center gap-6" aria-label="Primary workspace navigation">
+            {primaryNavItems.map(({ id, label }) => (
+              <button
+                key={id}
+                type="button"
+                data-tour={`tab-${id}`}
+                onClick={() => setActiveTab(id)}
+                className={`text-sm font-medium whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
+                  activeTab === id
+                    ? 'border-emerald-700 dark:border-emerald-400 text-slate-900 dark:text-white'
+                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+        )}
 
         <div className="shrink-0">
-          <button
-            type="button"
-            disabled={!activeGroup}
-            onClick={() => {
-              setEditingExpense(null);
-              setShowExpenseSheet(true);
-            }}
-            className="min-h-[40px] px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Add Expense</span>
-          </button>
+          {isGroupWorkspacePage && activeGroup && (
+            <button
+              type="button"
+              data-tour="add-expense"
+              onClick={() => {
+                setEditingExpense(null);
+                setShowExpenseSheet(true);
+              }}
+              className="min-h-[40px] px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Expense</span>
+            </button>
+          )}
         </div>
       </header>
 
-      {/* Mobile Compact Header (< 1024px) */}
-      <header className="lg:hidden sticky top-0 z-30 h-13 px-4 flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md no-print">
-        <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-white truncate">
-          SplitLedger
-        </span>
-        <div className="flex items-center gap-1.5">
+      {/* Mobile Compact Header (< 1024px, Always Visible) with Sidebar Toggle beside PaySplitr */}
+      <header className="lg:hidden shrink-0 z-30 h-14 px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-3 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md no-print">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+          <button
+            type="button"
+            data-tour="sidebar-menu"
+            onClick={() => setMobileSidebarOpen(true)}
+            className="min-h-[44px] min-w-[44px] -ml-1.5 sm:-ml-2 flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            aria-label="Open sidebar menu"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              setActiveTab('overview');
+            }}
+            aria-label="PaySplitr Home"
+            className="inline-flex items-center min-w-0 shrink"
+          >
+            <BrandLogo className="h-[18px] min-[360px]:h-[22px] sm:h-6 max-w-[122px] min-[360px]:max-w-full" />
+          </a>
+        </div>
+
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setShowAlertsDrawer(true)}
@@ -1161,14 +3208,15 @@ export default function App() {
               <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-red-600" />
             )}
           </button>
-          {activeGroup && (
+          {isGroupWorkspacePage && activeGroup && (
             <button
               type="button"
+              data-tour="add-expense"
               onClick={() => {
                 setEditingExpense(null);
                 setShowExpenseSheet(true);
               }}
-              className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>Expense</span>
@@ -1177,187 +3225,156 @@ export default function App() {
         </div>
       </header>
 
-      <div className="flex-1 max-w-7xl w-full mx-auto flex flex-col lg:flex-row">
-        {/* Desktop Sidebar */}
-        <aside className="hidden lg:flex lg:w-64 lg:shrink-0 flex-col justify-between border-r border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-slate-950/40 p-5 space-y-6 no-print">
-          <div className="space-y-6">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                  Trips &amp; Households
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowGroupModal(true)}
-                  className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>New</span>
-                </button>
-              </div>
-
-              <div className="space-y-1">
-                {groups.map((grp) => {
-                  const isActive = grp.id === activeGroupId;
-                  return (
-                    <button
-                      key={grp.id}
-                      type="button"
-                      onClick={() => setActiveGroupId(grp.id)}
-                      className={`w-full px-3 py-2.5 rounded-xl text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                        isActive
-                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-900'
-                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900 border border-transparent'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        {grp.kind === 'trip' ? (
-                          <Plane className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                        ) : (
-                          <Home className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                        )}
-                        <span className="text-xs font-medium truncate">{grp.name}</span>
-                      </span>
-                      <span className="font-mono text-[11px] text-slate-400 shrink-0">
-                        {grp.baseCurrency}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {activeGroup && (
-              <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
-                    Invite Code
-                  </span>
+      {/* Mobile Sidebar Slide-Over Drawer with Smooth Animation & Matching Topbar Height */}
+      <AnimatePresence>
+        {mobileSidebarOpen && (
+          <div
+            className="lg:hidden fixed inset-0 z-50 flex no-print"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Sidebar navigation"
+          >
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="fixed inset-0 bg-black/50 backdrop-blur-xs"
+              onClick={() => setMobileSidebarOpen(false)}
+            />
+            <motion.div
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={{ duration: 0.26, ease: [0.16, 1, 0.3, 1] }}
+              className="relative z-10 w-72 max-w-[85vw] h-full bg-white dark:bg-slate-950 border-r border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl"
+            >
+              {/* Exact h-14 topbar matching mobile page header with identical hamburger toggle */}
+              <div className="h-14 px-4 flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
                   <button
                     type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(activeGroup.inviteCode);
-                      setCopiedInvite(true);
-                      setTimeout(() => setCopiedInvite(false), 1800);
-                    }}
-                    className="text-xs font-mono font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1 cursor-pointer"
+                    onClick={() => setMobileSidebarOpen(false)}
+                    className="min-h-[44px] min-w-[44px] -ml-2 flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    aria-label="Close sidebar menu"
                   >
-                    <span>{activeGroup.inviteCode}</span>
-                    {copiedInvite ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <Menu className="w-5 h-5" />
                   </button>
+                  <BrandLogo className="h-[22px] max-w-full" />
                 </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {members.length} members · Share code &amp; group key in Security to sync encrypted notes.
-                </p>
               </div>
-            )}
+              <div className="flex-1 min-h-0 p-4">{renderSidebarBody(true)}</div>
+            </motion.div>
           </div>
+        )}
+      </AnimatePresence>
 
-          <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
-            <PWAInstallButton compact />
-
-            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <span className="flex items-center gap-1.5">
-                {!isOnline ? (
-                  <>
-                    <CloudOff className="w-3.5 h-3.5 text-amber-500" />
-                    <span>Offline Queue</span>
-                  </>
-                ) : hasPendingSync ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 text-emerald-500 animate-spin" />
-                    <span>Syncing...</span>
-                  </>
-                ) : (
-                  <>
-                    <Wifi className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>Synced Live</span>
-                  </>
-                )}
-              </span>
-
-              <button
-                type="button"
-                onClick={() => signOut(auth)}
-                className="text-slate-500 hover:text-slate-900 dark:hover:text-white flex items-center gap-1 cursor-pointer"
-                title="Sign out"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Sign out</span>
-              </button>
-            </div>
-          </div>
+      <div className="flex-1 min-h-0 max-w-7xl w-full mx-auto flex flex-col lg:flex-row overflow-hidden print:overflow-visible">
+        {/* Desktop Sidebar (full height below always-visible h-16 topbar) */}
+        <aside
+          data-tour="sidebar-menu"
+          className="hidden lg:flex lg:w-64 lg:shrink-0 h-full flex-col border-r border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-slate-950/40 p-4 no-print"
+        >
+          {renderSidebarBody(false)}
         </aside>
 
-        {/* Main Workspace Canvas */}
-        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-10 space-y-6">
-          {/* Workspace Context Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800 no-print">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="lg:hidden flex items-center gap-2">
-                <select
-                  aria-label="Select group or trip"
-                  value={activeGroupId || ''}
-                  onChange={(e) => setActiveGroupId(e.target.value)}
-                  className="min-h-[40px] max-w-[180px] px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-medium truncate"
-                >
-                  {groups.length === 0 ? (
-                    <option value="">No Groups</option>
-                  ) : (
-                    groups.map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.name}
-                      </option>
-                    ))
-                  )}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => setShowGroupModal(true)}
-                  className="min-h-[40px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer"
-                >
-                  + Group
-                </button>
-              </div>
-
-              <div className="hidden lg:block">
-                <h1 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-                  {activeGroup ? activeGroup.name : 'Welcome to SplitLedger'}
+        {/* Main Workspace Canvas (seamless mouse-wheel & finger-swipe scroll, hidden scrollbar) */}
+        <main className="flex-1 min-w-0 min-h-0 seamless-scroll print:overflow-visible p-4 sm:p-6 lg:p-8 pb-6 lg:pb-8 space-y-5">
+          {/* Chosen Trip / Group Banner Header on Main Screen */}
+          <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800 no-print">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                {activeTab === 'settings' ? (
+                  <Settings className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                ) : activeTab === 'profile' ? (
+                  <UserIcon className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                ) : activeGroup?.archived ? (
+                  <Archive className="w-5 h-5 text-slate-500 dark:text-slate-400 shrink-0" />
+                ) : activeGroup?.kind === 'direct' ? (
+                  <UserIcon className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                ) : activeGroup?.kind === 'trip' ? (
+                  <Plane className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                ) : (
+                  <Home className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                )}
+                <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-white truncate">
+                  {activeTab === 'settings'
+                    ? 'Settings'
+                    : activeTab === 'profile'
+                    ? 'Profile'
+                    : activeGroup
+                    ? activeGroupDisplayName
+                    : 'Welcome to PaySplitr'}
                 </h1>
-                {activeGroup && (
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {activeGroup.kind === 'trip' ? 'Trip Ledger' : 'Household Ledger'} · Base{' '}
-                    {activeGroup.baseCurrency} · AES-256-GCM Protected
-                  </p>
+                {isGroupWorkspacePage &&
+                  activeGroup &&
+                  activeGroup.kind !== 'direct' &&
+                  activeGroup.ownerId === firebaseUser.uid && (
+                    <button
+                      type="button"
+                      onClick={() => openEditGroupModal(activeGroup)}
+                      className="min-h-[32px] min-w-[32px] p-1.5 rounded-lg text-slate-400 hover:text-emerald-700 dark:text-slate-500 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors cursor-pointer shrink-0 flex items-center justify-center"
+                      aria-label="Edit group name"
+                      title="Edit group name"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                    </button>
+                  )}
+                {activeGroup?.archived && isGroupWorkspacePage && (
+                  <span className="text-xs font-medium text-amber-700 dark:text-amber-400 shrink-0">
+                    (Archived)
+                  </span>
                 )}
               </div>
+              {activeGroup && isGroupWorkspacePage && (
+                <div className="mt-1 space-y-1.5">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {activeGroup.kind === 'direct'
+                      ? 'Non-Group · 1-to-1 Ledger'
+                      : activeGroup.kind === 'trip'
+                      ? `Trip Ledger${activeGroupTripDateLabel ? ` · ${activeGroupTripDateLabel}` : ''}`
+                      : 'Household Ledger'}{' '}
+                    · Base {activeGroup.baseCurrency} · Displaying in {activeDisplayCurrency}
+                  </p>
+                  {foreignCurrency && (
+                    <div className="inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-100/90 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300">
+                      <Globe className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                      <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">
+                        {formatConversionRateLabel(foreignCurrency, accountCurrency)}
+                      </span>
+                      <span className="text-slate-400 dark:text-slate-500">
+                        ·{' '}
+                        {liveFx.source === 'live'
+                          ? 'Live FX'
+                          : liveFx.source === 'cached'
+                          ? 'Cached FX'
+                          : 'Default FX'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => liveFx.refresh()}
+                        disabled={liveFx.refreshing}
+                        className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline disabled:opacity-50 cursor-pointer"
+                        title="Refresh live exchange rate"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 ${liveFx.refreshing ? 'animate-spin' : ''}`}
+                        />
+                        <span>Refresh</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
-            <div className="flex items-center gap-2">
-              <label htmlFor="global-currency" className="text-xs text-slate-500 dark:text-slate-400 hidden sm:inline">
-                Display Currency
-              </label>
-              <select
-                id="global-currency"
-                value={accountCurrency}
-                onChange={(e) =>
-                  handleUpdateProfile({ defaultCurrency: e.target.value as CurrencyCode })
-                }
-                className="min-h-[40px] px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-mono text-xs font-medium cursor-pointer"
-              >
-                {CURRENCY_LIST.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.code} ({c.symbol})
-                  </option>
-                ))}
-              </select>
-
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setShowAlertsDrawer(true)}
-                className="hidden lg:flex relative min-h-[40px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-medium items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                className="hidden lg:flex relative min-h-[40px] px-3.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-medium items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
-                <Bell className="w-3.5 h-3.5" />
+                <Bell className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
                 <span>Alerts</span>
                 {unreadAlertCount > 0 && (
                   <span className="font-mono text-[11px] font-bold text-red-600 dark:text-red-400">
@@ -1369,9 +3386,9 @@ export default function App() {
           </div>
 
           {/* Empty State if user has no groups */}
-          {!activeGroup && activeTab !== 'security' && (
+          {!activeGroup && isGroupWorkspacePage && (
             <div className="p-8 sm:p-12 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center max-w-xl mx-auto space-y-5">
-              <div className="w-12 h-12 mx-auto rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+              <div className="w-12 h-12 mx-auto rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 flex items-center justify-center text-emerald-700 dark:text-emerald-400">
                 <Users className="w-6 h-6" />
               </div>
               <div className="space-y-1.5">
@@ -1379,14 +3396,14 @@ export default function App() {
                   Create your first trip or household ledger
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-400">
-                  Start tracking shared INR and multi-currency expenses with AES-256-GCM encryption and real-time debt simplification.
+                  Start tracking shared INR and multi-currency expenses with real-time debt simplification and direct UPI settlements.
                 </p>
               </div>
               <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowGroupModal(true)}
-                  className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 text-white dark:text-slate-950 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   <span>Create or Join Group</span>
@@ -1396,7 +3413,7 @@ export default function App() {
                   onClick={handleLoadGoaDemo}
                   className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <Sparkles className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
                   <span>Load Sample Goa Trip (INR + USD)</span>
                 </button>
               </div>
@@ -1422,8 +3439,14 @@ export default function App() {
                     }`}
                   >
                     {myNetDisplay >= 0 ? '+' : '-'}
-                    {formatMoney(Math.abs(myNetDisplay), accountCurrency)}
+                    {formatMoney(Math.abs(myNetDisplay), activeDisplayCurrency)}
                   </p>
+                  {showTravelAccountConversion && (
+                    <p className="font-mono text-xs text-slate-400/75 dark:text-slate-500/80 mt-0.5">
+                      ≈ {myNetAccount >= 0 ? '+' : '-'}
+                      {formatMoney(Math.abs(myNetAccount), accountCurrency)}
+                    </p>
+                  )}
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                     {myNetDisplay > 0.01
                       ? 'You are owed by the group'
@@ -1438,8 +3461,13 @@ export default function App() {
                     Total Group Spend
                   </p>
                   <p className="font-mono text-2xl font-bold text-slate-900 dark:text-white mt-1.5">
-                    {formatMoney(totalSpendDisplay, accountCurrency)}
+                    {formatMoney(totalSpendDisplay, activeDisplayCurrency)}
                   </p>
+                  {showTravelAccountConversion && (
+                    <p className="font-mono text-xs text-slate-400/75 dark:text-slate-500/80 mt-0.5">
+                      ≈ {formatMoney(totalSpendAccount, accountCurrency)}
+                    </p>
+                  )}
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                     {decryptedExpenses.length} expenses · {rawSettlements.length} settlements
                   </p>
@@ -1450,7 +3478,7 @@ export default function App() {
                     Group Budget Cap
                   </p>
                   <p className="font-mono text-2xl font-bold text-slate-900 dark:text-white mt-1.5">
-                    {budgetDisplay > 0 ? formatMoney(budgetDisplay, accountCurrency) : 'No Cap'}
+                    {budgetDisplay > 0 ? formatMoney(budgetDisplay, activeDisplayCurrency) : 'No Cap'}
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                     {budgetDisplay > 0
@@ -1485,7 +3513,7 @@ export default function App() {
                         const amtDisplay = convertCurrency(
                           debt.amountBase,
                           activeGroup.baseCurrency,
-                          accountCurrency
+                          activeDisplayCurrency
                         );
                         return (
                           <div
@@ -1497,16 +3525,30 @@ export default function App() {
                                 <span className="font-semibold">{debt.fromName}</span> owes{' '}
                                 <span className="font-semibold">{debt.toName}</span>
                               </p>
-                              <p className="font-mono text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                                {formatMoney(amtDisplay, accountCurrency)}
+                              <p className="font-mono text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                                <span>{formatMoney(amtDisplay, activeDisplayCurrency)}</span>
+                                {showTravelAccountConversion && (
+                                  <span className="text-[11px] text-slate-400/75 dark:text-slate-500/80">
+                                    (≈{' '}
+                                    {formatMoney(
+                                      convertCurrency(
+                                        debt.amountBase,
+                                        activeGroup.baseCurrency,
+                                        accountCurrency
+                                      ),
+                                      accountCurrency
+                                    )}
+                                    )
+                                  </span>
+                                )}
                               </p>
                             </div>
                             <button
                               type="button"
                               onClick={() => setSettlingDebt(debt)}
-                              className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 text-white text-xs font-medium whitespace-nowrap cursor-pointer"
+                              className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 text-white dark:text-slate-950 text-xs font-semibold whitespace-nowrap cursor-pointer"
                             >
-                              Settle via UPI / Gateway
+                              Settle via UPI
                             </button>
                           </div>
                         );
@@ -1529,65 +3571,80 @@ export default function App() {
                   <DebtDistributionChart
                     balances={balances}
                     groupCurrency={activeGroup.baseCurrency}
-                    displayCurrency={accountCurrency}
+                    displayCurrency={activeDisplayCurrency}
                   />
 
-                  <form
-                    onSubmit={handleAddCompanion}
-                    className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5"
-                  >
-                    <p className="text-xs font-medium text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
-                      <UserPlus className="w-3.5 h-3.5" />
-                      <span>Add Trip Companion</span>
-                    </p>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={newCompanionName}
-                        onChange={(e) => setNewCompanionName(e.target.value)}
-                        placeholder="Friend name"
-                        className="flex-1 min-w-0 min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs"
-                      />
-                      <input
-                        type="text"
-                        value={newCompanionUpi}
-                        onChange={(e) => setNewCompanionUpi(e.target.value)}
-                        placeholder="UPI ID (opt)"
-                        className="w-28 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-xs"
-                      />
-                      <button
-                        type="submit"
-                        className="min-h-[40px] px-3.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
-                      >
-                        Add
-                      </button>
-                    </div>
-                  </form>
+                  {activeGroup.kind !== 'direct' && (
+                    <form
+                      onSubmit={handleAddCompanion}
+                      className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5"
+                    >
+                      <p className="text-xs font-medium text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>Add Trip Companion</span>
+                      </p>
+                      <div className="flex flex-wrap xl:flex-nowrap gap-2">
+                        <input
+                          type="text"
+                          value={newCompanionName}
+                          onChange={(e) => setNewCompanionName(e.target.value)}
+                          placeholder="Friend name"
+                          className="flex-1 min-w-[120px] min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-xs"
+                        />
+                        <input
+                          type="text"
+                          value={newCompanionUpi}
+                          onChange={(e) => setNewCompanionUpi(e.target.value)}
+                          placeholder="UPI ID (opt)"
+                          className="w-28 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-mono text-xs"
+                        />
+                        <button
+                          type="submit"
+                          className="min-h-[40px] px-3.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </section>
               </div>
 
               {/* Monthly Trend Preview + Recent Transactions */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 <section className="lg:col-span-6 p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                  <div className="flex items-center justify-between mb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                     <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
                       Monthly Spending Pattern
                     </h2>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('analytics')}
-                      className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                    >
-                      Full Report
-                    </button>
+                    <div className="flex items-center gap-2.5">
+                      {activeGroup.kind !== 'trip' && (
+                        <CustomSelect
+                          value={overviewYearFilter}
+                          onChange={setOverviewYearFilter}
+                          options={overviewYearOptions}
+                          ariaLabel="Filter monthly spending by year"
+                          compact
+                          mono
+                          className="w-28"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('analytics')}
+                        className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer whitespace-nowrap"
+                      >
+                        Full Report
+                      </button>
+                    </div>
                   </div>
                   <MonthlySpendingChart
                     data={aggregateMonthlySpending(
-                      decryptedExpenses,
+                      overviewMonthlyExpenses,
                       activeGroup.baseCurrency,
-                      accountCurrency
+                      activeDisplayCurrency
                     )}
-                    currency={accountCurrency}
+                    currency={activeDisplayCurrency}
                   />
                 </section>
 
@@ -1616,7 +3673,7 @@ export default function App() {
                           setEditingExpense(null);
                           setShowExpenseSheet(true);
                         }}
-                        className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-medium cursor-pointer"
+                        className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 text-white dark:text-slate-950 text-xs font-semibold cursor-pointer"
                       >
                         Log First Expense
                       </button>
@@ -1626,11 +3683,8 @@ export default function App() {
                       {decryptedExpenses.slice(0, 5).map((exp) => (
                         <div key={exp.id} className="py-3 flex items-center justify-between gap-3">
                           <div className="min-w-0">
-                            <p className="text-sm font-medium text-slate-900 dark:text-white truncate flex items-center gap-1.5">
-                              {exp.isDecrypted && (
-                                <Lock className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                              )}
-                              <span className="truncate">{exp.title}</span>
+                            <p className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                              {exp.title}
                             </p>
                             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                               {memberLookup.get(exp.paidByMemberId) || 'Member'} paid ·{' '}
@@ -1643,16 +3697,30 @@ export default function App() {
                                 convertCurrency(
                                   exp.baseAmount,
                                   activeGroup.baseCurrency,
-                                  accountCurrency
+                                  activeDisplayCurrency
                                 ),
-                                accountCurrency
+                                activeDisplayCurrency
                               )}
                             </p>
-                            {exp.currency !== accountCurrency && (
-                              <p className="font-mono text-[11px] text-slate-400">
-                                {formatMoney(exp.amount, exp.currency)}
+                            {showTravelAccountConversion && (
+                              <p className="font-mono text-[11px] text-slate-400/75 dark:text-slate-500/80">
+                                ≈{' '}
+                                {formatMoney(
+                                  convertCurrency(
+                                    exp.baseAmount,
+                                    activeGroup.baseCurrency,
+                                    accountCurrency
+                                  ),
+                                  accountCurrency
+                                )}
                               </p>
                             )}
+                            {exp.currency !== activeDisplayCurrency &&
+                              (!showTravelAccountConversion || exp.currency !== accountCurrency) && (
+                                <p className="font-mono text-[11px] text-slate-400">
+                                  {formatMoney(exp.amount, exp.currency)}
+                                </p>
+                              )}
                           </div>
                         </div>
                       ))}
@@ -1660,6 +3728,118 @@ export default function App() {
                   )}
                 </section>
               </div>
+
+              {/* Group Invite Code & Shareable Link */}
+              <section className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1 min-w-0">
+                  <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Users className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                    <span>
+                      {activeGroup.kind === 'direct' ? 'Individual Invite' : 'Group Invite'}
+                    </span>
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {activeGroup.kind === 'direct'
+                      ? `Share the code or invite link with ${activeGroupDisplayName} to sync expenses and chat.`
+                      : `${members.length} ${members.length === 1 ? 'member' : 'members'} · Share the invite code or link so friends can join directly.`}
+                  </p>
+                </div>
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(activeGroup.inviteCode);
+                      setCopiedInvite(true);
+                      setTimeout(() => setCopiedInvite(false), 1800);
+                    }}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-emerald-700/50 dark:hover:border-emerald-400/50 text-xs font-mono font-semibold text-emerald-700 dark:text-emerald-400 flex items-center justify-center gap-2 shrink-0 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <span>{activeGroup.inviteCode}</span>
+                    {copiedInvite ? <CheckCircle2 className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowShareInviteModal(true)}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 text-white dark:text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Share2 className="w-4 h-4" />
+                    <span>Share Link</span>
+                  </button>
+                </div>
+              </section>
+
+              {/* Group-Specific Display Currency Switcher */}
+              <section className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 flex items-center justify-center text-emerald-700 dark:text-emerald-400 shrink-0">
+                    <Globe className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                      Display Currency for {activeGroupDisplayName}
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Ledger-specific currency override (base {activeGroup.baseCurrency}). Switching here only changes {activeGroupDisplayName} and does not affect other ledgers.
+                    </p>
+                  </div>
+                </div>
+                <div className="w-full sm:w-64 shrink-0">
+                  <CustomSelect
+                    id="overview-currency-select"
+                    value={activeDisplayCurrency}
+                    onChange={(val) => handleGroupDisplayCurrencyChange(val as CurrencyCode)}
+                    options={currencySelectOptions}
+                    ariaLabel="Select display currency for this ledger"
+                    mono
+                  />
+                </div>
+              </section>
+
+              {/* Creator Management (Moved below Trip/Group Currency Selection Box) */}
+              {isGroupCreator && (
+                <section className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1 min-w-0">
+                    <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                      {activeGroup.kind === 'direct'
+                        ? '1-to-1 Ledger Management'
+                        : activeGroup.kind === 'trip'
+                        ? 'Trip Management'
+                        : 'Household Management'}
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Creator controls: archive completed ledgers or permanently delete this ledger.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={archivingGroup}
+                      onClick={() => handleToggleArchiveGroup(activeGroup)}
+                      className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {activeGroup.archived ? (
+                        <>
+                          <ArchiveRestore className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                          <span>Unarchive</span>
+                        </>
+                      ) : (
+                        <>
+                          <Archive className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                          <span>Archive</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGroupPendingDelete(activeGroup)}
+                      className="min-h-[42px] px-3.5 py-2 rounded-xl border border-red-200 dark:border-red-900/80 bg-red-50/70 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/60 text-red-700 dark:text-red-400 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                </section>
+              )}
             </div>
           )}
 
@@ -1674,24 +3854,18 @@ export default function App() {
                     type="search"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search encrypted expenses... (press /)"
-                    className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    placeholder="Search expenses... (press /)"
+                    className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
                   />
                 </div>
 
-                <select
+                <CustomSelect
                   value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value as 'all' | ExpenseCategory)}
-                  aria-label="Filter by expense category"
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-medium"
-                >
-                  <option value="all">All Categories</option>
-                  {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
-                    <option key={k} value={k}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(v) => setCategoryFilter(v as 'all' | ExpenseCategory)}
+                  options={categoryFilterOptions}
+                  ariaLabel="Filter by expense category"
+                  className="w-full sm:w-52"
+                />
               </div>
 
               <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
@@ -1706,7 +3880,7 @@ export default function App() {
                         setEditingExpense(null);
                         setShowExpenseSheet(true);
                       }}
-                      className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-medium cursor-pointer"
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 text-white dark:text-slate-950 text-xs font-semibold cursor-pointer"
                     >
                       Log Expense
                     </button>
@@ -1719,13 +3893,6 @@ export default function App() {
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex items-center gap-2">
-                          <Lock
-                            className={`w-3.5 h-3.5 shrink-0 ${
-                              exp.isDecrypted
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-amber-500'
-                            }`}
-                          />
                           <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                             {exp.title}
                           </p>
@@ -1753,16 +3920,30 @@ export default function App() {
                               convertCurrency(
                                 exp.baseAmount,
                                 activeGroup.baseCurrency,
-                                accountCurrency
+                                activeDisplayCurrency
                               ),
-                              accountCurrency
+                              activeDisplayCurrency
                             )}
                           </p>
-                          {exp.currency !== accountCurrency && (
-                            <p className="font-mono text-[11px] text-slate-400">
-                              Orig: {formatMoney(exp.amount, exp.currency)}
+                          {showTravelAccountConversion && (
+                            <p className="font-mono text-[11px] text-slate-400/75 dark:text-slate-500/80">
+                              ≈{' '}
+                              {formatMoney(
+                                convertCurrency(
+                                  exp.baseAmount,
+                                  activeGroup.baseCurrency,
+                                  accountCurrency
+                                ),
+                                accountCurrency
+                              )}
                             </p>
                           )}
+                          {exp.currency !== activeDisplayCurrency &&
+                            (!showTravelAccountConversion || exp.currency !== accountCurrency) && (
+                              <p className="font-mono text-[11px] text-slate-400">
+                                Orig: {formatMoney(exp.amount, exp.currency)}
+                              </p>
+                            )}
                         </div>
 
                         <div className="flex items-center gap-1">
@@ -1795,7 +3976,7 @@ export default function App() {
               {decryptedSettlements.length > 0 && (
                 <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3">
                   <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
-                    Recorded Gateway &amp; UPI Settlements
+                    Recorded UPI Settlements
                   </h3>
                   <div className="divide-y divide-slate-100 dark:divide-slate-800">
                     {decryptedSettlements.map((st) => (
@@ -1806,14 +3987,14 @@ export default function App() {
                             {memberLookup.get(st.toMemberId) || 'Member'}
                           </p>
                           <p className="font-mono text-[11px] text-slate-500 mt-0.5">
-                            {st.method} · Ref: {st.transactionRef}
+                            {st.method === 'upi_qr' ? 'UPI' : st.method} · Ref: {st.transactionRef}
                             {st.memo ? ` · ${st.memo}` : ''}
                           </p>
                         </div>
                         <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
                           {formatMoney(
-                            convertCurrency(st.baseAmount, activeGroup.baseCurrency, accountCurrency),
-                            accountCurrency
+                            convertCurrency(st.baseAmount, activeGroup.baseCurrency, activeDisplayCurrency),
+                            activeDisplayCurrency
                           )}
                         </span>
                       </div>
@@ -1826,89 +4007,313 @@ export default function App() {
 
           {/* ANALYTICS TAB */}
           {activeGroup && activeTab === 'analytics' && (
-            <AnalyticsReportsView
+            <Suspense
+              fallback={
+                <div className="py-12 flex items-center justify-center">
+                  <div className="w-7 h-7 rounded-full border-2 border-emerald-700 dark:border-emerald-400 border-t-transparent animate-spin" />
+                </div>
+              }
+            >
+              <AnalyticsReportsView
+                group={activeGroup}
+                displayName={activeGroupDisplayName}
+                members={members}
+                expenses={decryptedExpenses}
+                balances={balances}
+                reportCurrency={activeDisplayCurrency}
+              />
+            </Suspense>
+          )}
+
+          {/* CHAT TAB */}
+          {activeGroup && activeTab === 'chat' && (
+            <ChatView
               group={activeGroup}
+              displayName={activeGroupDisplayName}
+              currentUserUid={firebaseUser.uid}
               members={members}
-              expenses={decryptedExpenses}
-              balances={balances}
-              reportCurrency={accountCurrency}
+              messages={messages}
+              onSendMessage={handleSendMessage}
             />
           )}
 
-          {/* SECURITY & SETTINGS TAB */}
-          {activeTab === 'security' && (
-            <SecurityVaultView
-              profile={profile}
-              activeGroup={activeGroup}
-              theme={theme}
-              onThemeChange={setTheme}
-              onUpdateProfile={handleUpdateProfile}
-              onLockNow={() => setVaultUnlocked(false)}
-              onKeyImported={() => setKeyRefreshTick((t) => t + 1)}
-            />
+          {/* PROFILE & CROSS-GROUP ANALYTICS TAB */}
+          {activeTab === 'profile' && (
+            <Suspense
+              fallback={
+                <div className="py-12 flex items-center justify-center">
+                  <div className="w-7 h-7 rounded-full border-2 border-emerald-700 dark:border-emerald-400 border-t-transparent animate-spin" />
+                </div>
+              }
+            >
+              <ProfileAnalyticsView
+                profile={profile}
+                currentUserUid={firebaseUser.uid}
+                googlePhotoUrl={firebaseUser.photoURL}
+                groups={groups}
+                accountCurrency={accountCurrency}
+                getGroupDisplayName={getGroupDisplayName}
+                onOpenGroup={(groupId) => {
+                  setActiveGroupId(groupId);
+                  setActiveTab('overview');
+                }}
+              />
+            </Suspense>
+          )}
+
+          {/* SETTINGS TAB */}
+          {activeTab === 'settings' && (
+            <Suspense
+              fallback={
+                <div className="py-12 flex items-center justify-center">
+                  <div className="w-7 h-7 rounded-full border-2 border-emerald-700 dark:border-emerald-400 border-t-transparent animate-spin" />
+                </div>
+              }
+            >
+              <SecurityVaultView
+                profile={profile}
+                googlePhotoUrl={firebaseUser.photoURL}
+                hasPasswordProvider={hasPasswordProvider}
+                theme={theme}
+                onThemeChange={setTheme}
+                onUpdateProfile={handleUpdateProfile}
+                onSavePhoneNumber={claimPhoneNumber}
+                onCheckPhoneAvailability={checkPhoneAvailability}
+                onRequestPhoneChangeOtp={handleRequestPhoneChangeOtp}
+                onVerifyAndSavePhoneChange={handleVerifyAndSavePhoneChange}
+                onSetLoginPassword={handleSetLoginPassword}
+                onSendSelfPasswordReset={handleSendSelfPasswordReset}
+                onProfileNameSaved={handleProfileNameSaved}
+                onProfileUpiSaved={handleProfileUpiSaved}
+                onOpenFullScreenQr={() => setShowFullScreenQr(true)}
+                onRepeatWelcome={handleRepeatAccountWelcome}
+                onReplayTutorial={handleReplayQuickTour}
+              />
+            </Suspense>
           )}
         </main>
       </div>
 
-      {/* Mobile Bottom Thumb-Zone Navigation (< 1024px) */}
-      <nav
-        aria-label="Mobile bottom navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-14 pb-safe bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center no-print"
-      >
-        {navItems.map(({ id, label, Icon }) => {
-          const isActive = activeTab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveTab(id)}
-              className={`h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
-                isActive
-                  ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              <Icon className="w-5 h-5" />
-              <span className="text-[10px] tracking-tight">{label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Mobile Bottom Thumb-Zone Navigation (< 1024px, Only on Group / Trip / Non-Group Pages) */}
+      {isGroupWorkspacePage && activeGroup && (
+        <nav
+          aria-label="Mobile bottom navigation"
+          className="lg:hidden shrink-0 z-40 h-14 pb-safe bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center no-print"
+        >
+          {primaryNavItems.map(({ id, label, Icon }) => {
+            const isActive = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                data-tour={`tab-${id}`}
+                onClick={() => setActiveTab(id)}
+                className={`h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+                  isActive
+                    ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[10px] tracking-tight">{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       {/* Modals & Sheets */}
-      {activeGroup && (
-        <AddExpenseSheet
-          open={showExpenseSheet}
-          onClose={() => {
-            setShowExpenseSheet(false);
-            setEditingExpense(null);
-          }}
-          groupCurrency={activeGroup.baseCurrency}
-          members={members}
-          currentUserMemberId={currentUserMember?.id || ''}
-          editingExpense={editingExpense}
-          onSubmit={handleSaveExpense}
-        />
-      )}
+      <Suspense fallback={null}>
+        {activeGroup && showExpenseSheet && (
+          <AddExpenseSheet
+            open={showExpenseSheet}
+            onClose={() => {
+              setShowExpenseSheet(false);
+              setEditingExpense(null);
+            }}
+            groupCurrency={activeGroup.baseCurrency}
+            members={members}
+            currentUserMemberId={currentUserMember?.id || ''}
+            editingExpense={editingExpense}
+            requireBiometricForNew={Boolean(profile.expenseBiometricEnabled)}
+            onSubmit={handleSaveExpense}
+          />
+        )}
 
-      {activeGroup && (
-        <SettleUpModal
-          open={!!settlingDebt}
-          onClose={() => setSettlingDebt(null)}
-          debt={settlingDebt}
-          groupName={activeGroup.name}
-          groupCurrency={activeGroup.baseCurrency}
-          onConfirmSettlement={handleConfirmSettlement}
-        />
-      )}
+        {pendingExpenseBio && (
+          <ExpenseBiometricPrompt
+            open={!!pendingExpenseBio}
+            uid={firebaseUser.uid}
+            email={profile.email}
+            displayName={profile.displayName}
+            webauthnCredentialId={profile.webauthnCredentialId}
+            pinHash={profile.pinHash}
+            expenseTitle={pendingExpenseBio.title}
+            expenseAmount={pendingExpenseBio.amount}
+            expenseCurrency={pendingExpenseBio.currency}
+            onCredentialRegistered={async (credId) => {
+              await handleUpdateProfile({ webauthnCredentialId: credId });
+            }}
+            onVerified={() => resolveExpenseBiometric(true)}
+            onCancel={() => resolveExpenseBiometric(false)}
+            onOpenSettings={() => {
+              setShowExpenseSheet(false);
+              setEditingExpense(null);
+              setActiveTab('settings');
+            }}
+          />
+        )}
 
-      <CreateJoinGroupModal
-        open={showGroupModal}
-        onClose={() => setShowGroupModal(false)}
-        defaultCurrency={accountCurrency}
-        onCreateGroup={handleCreateGroup}
-        onJoinGroup={handleJoinGroup}
-      />
+        {activeGroup && settlingDebt && (
+          <SettleUpModal
+            open={!!settlingDebt}
+            onClose={() => setSettlingDebt(null)}
+            debt={settlingDebt}
+            groupName={activeGroupDisplayName}
+            groupCurrency={activeGroup.baseCurrency}
+            currentUserMemberId={currentUserMember?.id || ''}
+            onOpenSettings={() => setActiveTab('settings')}
+            onRemindRecipientInChat={handleRemindRecipientInChat}
+            onConfirmSettlement={handleConfirmSettlement}
+          />
+        )}
+
+        {showGroupModal && (
+          <CreateJoinGroupModal
+            open={showGroupModal}
+            onClose={() => setShowGroupModal(false)}
+            defaultCurrency={accountCurrency}
+            onCreateGroup={handleCreateGroup}
+            onJoinGroup={handleJoinGroup}
+          />
+        )}
+
+        {showInviteIndividualModal && (
+          <InviteIndividualModal
+            open={showInviteIndividualModal}
+            onClose={() => setShowInviteIndividualModal(false)}
+            defaultCurrency={accountCurrency}
+            inviterName={profile.displayName}
+            onCreateDirectContact={handleCreateDirectContact}
+            onJoinGroup={handleJoinGroup}
+          />
+        )}
+
+        {activeGroup && showShareInviteModal && (
+          <ShareInviteModal
+            open={showShareInviteModal}
+            onClose={() => setShowShareInviteModal(false)}
+            inviteCode={activeGroup.inviteCode}
+            groupName={activeGroupDisplayName}
+            inviterName={profile.displayName}
+            kind={activeGroup.kind}
+            tripDate={activeGroupTripDateLabel}
+          />
+        )}
+      </Suspense>
+
+      {/* Pending Invite Link Confirmation Modal */}
+      {pendingInvite && !showSetupWizard && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4 no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="join-invite-link-title"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-11 h-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 flex items-center justify-center text-emerald-700 dark:text-emerald-400 shrink-0">
+                  {pendingInvite.kind === 'household' ? (
+                    <Home className="w-5 h-5" />
+                  ) : pendingInvite.kind === 'direct' ? (
+                    <UserIcon className="w-5 h-5" />
+                  ) : (
+                    <Plane className="w-5 h-5" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h2
+                    id="join-invite-link-title"
+                    className="font-display text-base font-bold text-slate-900 dark:text-white truncate"
+                  >
+                    {pendingInvite.groupName || 'Join Shared Ledger'}
+                  </h2>
+                  {pendingInvite.tripDate && (
+                    <p className="text-xs text-emerald-700 dark:text-emerald-400 flex items-center gap-1 mt-0.5">
+                      <Calendar className="w-3.5 h-3.5" />
+                      <span>{pendingInvite.tripDate}</span>
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={joiningPendingInvite}
+                onClick={clearPendingInviteState}
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Dismiss invite"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              {pendingInvite.inviterName || 'A friend'} invited you to join the{' '}
+              <strong className="text-slate-900 dark:text-white">
+                {pendingInvite.groupName || 'Group'}
+              </strong>{' '}
+              on PaySplitr.
+            </p>
+
+            <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+              <span className="text-slate-500 dark:text-slate-400">Invite Code</span>
+              <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                {pendingInvite.code}
+              </span>
+            </div>
+
+            {pendingInviteError && (
+              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                {pendingInviteError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={joiningPendingInvite}
+                onClick={clearPendingInviteState}
+                className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
+              >
+                Not Now
+              </button>
+              <button
+                type="button"
+                disabled={joiningPendingInvite}
+                onClick={async () => {
+                  setJoiningPendingInvite(true);
+                  setPendingInviteError(null);
+                  try {
+                    await handleJoinGroup(pendingInvite.code);
+                    clearPendingInviteState();
+                  } catch (err) {
+                    setPendingInviteError(
+                      err instanceof Error ? err.message : 'Unable to join with this invite link.'
+                    );
+                  } finally {
+                    setJoiningPendingInvite(false);
+                  }
+                }}
+                className="min-h-[42px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 disabled:opacity-60 text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Users className="w-4 h-4" />
+                <span>{joiningPendingInvite ? 'Joining...' : 'Join Now'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <AlertsDrawer
         open={showAlertsDrawer}
@@ -1917,6 +4322,226 @@ export default function App() {
         onMarkRead={handleMarkAlertRead}
         onSendDebtReminder={handleSendDebtReminder}
       />
+
+      {/* Edit Group Name Modal (Owner Only) */}
+      {editingGroup && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-group-title"
+        >
+          <form
+            onSubmit={handleSaveGroupEdit}
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <h2
+                id="edit-group-title"
+                className="font-display text-base font-bold text-slate-900 dark:text-white"
+              >
+                {editingGroup.kind === 'trip' ? 'Edit Trip' : 'Edit Group'}
+              </h2>
+              <button
+                type="button"
+                disabled={savingGroupEdit}
+                onClick={() => setEditingGroup(null)}
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Close edit dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="edit-group-name-input"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+                >
+                  {editingGroup.kind === 'trip' ? 'Trip Name' : 'Group Name'}
+                </label>
+                <input
+                  id="edit-group-name-input"
+                  type="text"
+                  required
+                  maxLength={100}
+                  autoFocus
+                  value={editGroupName}
+                  onChange={(e) => setEditGroupName(e.target.value)}
+                  placeholder="Enter group name"
+                  className="w-full min-h-[42px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
+
+              {editingGroup.kind === 'trip' && (
+                <div>
+                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                    Trip Date Range
+                  </span>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="edit-group-start-date-input"
+                        className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1"
+                      >
+                        Start Date
+                      </label>
+                      <input
+                        id="edit-group-start-date-input"
+                        type="date"
+                        value={editGroupTripStartDate}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setEditGroupTripStartDate(next);
+                          if (editGroupTripEndDate && next && editGroupTripEndDate < next) {
+                            setEditGroupTripEndDate(next);
+                          }
+                          setEditGroupError(null);
+                        }}
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="edit-group-end-date-input"
+                        className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1"
+                      >
+                        End Date
+                      </label>
+                      <input
+                        id="edit-group-end-date-input"
+                        type="date"
+                        min={editGroupTripStartDate || undefined}
+                        value={editGroupTripEndDate}
+                        onChange={(e) => {
+                          setEditGroupTripEndDate(e.target.value);
+                          setEditGroupError(null);
+                        }}
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                      />
+                    </div>
+                  </div>
+                  {editGroupError && (
+                    <p className="mt-1.5 text-xs text-red-600 dark:text-red-400">{editGroupError}</p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={savingGroupEdit}
+                onClick={() => setEditingGroup(null)}
+                className="min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingGroupEdit || !editGroupName.trim()}
+                className="min-h-[40px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 disabled:opacity-60 text-white dark:text-slate-950 text-xs font-semibold cursor-pointer"
+              >
+                {savingGroupEdit ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete Group Confirmation Modal */}
+      {groupPendingDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-group-title"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h2 id="delete-group-title" className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Delete &ldquo;{getGroupDisplayName(groupPendingDelete)}&rdquo;?
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  This permanently deletes the{' '}
+                  {groupPendingDelete.kind === 'direct'
+                    ? '1-to-1 ledger'
+                    : groupPendingDelete.kind === 'trip'
+                      ? 'trip'
+                      : 'household'}{' '}
+                  and all its expenses, settlements, and invite code. This cannot be undone.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={deletingGroup}
+                onClick={() => setGroupPendingDelete(null)}
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Cancel deletion"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deletingGroup}
+                onClick={() => setGroupPendingDelete(null)}
+                className="min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingGroup}
+                onClick={handleConfirmDeleteGroup}
+                className="min-h-[40px] px-4 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{deletingGroup ? 'Deleting...' : 'Delete Permanently'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full-Screen Payment QR Viewer */}
+      <Suspense fallback={null}>
+        {showFullScreenQr && (
+          <FullScreenUpiQrModal
+            open={showFullScreenQr}
+            onClose={() => setShowFullScreenQr(false)}
+            payeeName={profile.displayName}
+            upiId={profile.upiId}
+            avatarUrl={userPhoto}
+            onOpenSettings={() => setActiveTab('settings')}
+          />
+        )}
+
+        {/* Full-Screen First-Time Account Setup */}
+        {showSetupWizard && (
+          <AccountSetupWizard
+            profile={profile}
+            initialPhoneNumber={loadPendingSignupMeta(profile.email)?.phoneNumber}
+            hasPasswordProvider={hasPasswordProvider}
+            onCheckPhoneAvailability={checkPhoneAvailability}
+            onSwitchToExistingPhoneAccount={handleSwitchToExistingPhoneAccount}
+            onSwitchToExistingGoogleAccount={handleSwitchToExistingGoogleAccount}
+            onSendPhonePasswordReset={handleSendPhonePasswordReset}
+            onComplete={handleCompleteOnboarding}
+          />
+        )}
+
+        {/* Live On-Screen Pointer Welcome Tour */}
+        {showWelcomeTutorial && (
+          <WelcomeTutorialModal
+            open={showWelcomeTutorial}
+            onFinish={handleFinishTutorial}
+          />
+        )}
+      </Suspense>
 
       {/* Offline / Toast Feedback */}
       {!isOnline && (

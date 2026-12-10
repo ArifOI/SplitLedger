@@ -1,77 +1,132 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
-  Check,
-  Copy,
+  BookOpen,
+  Camera,
   Fingerprint,
+  Globe,
   KeyRound,
   Lock,
+  Mail,
   Monitor,
   Moon,
-  ShieldCheck,
+  Phone,
+  QrCode,
+  Shuffle,
+  Sparkles,
   Sun,
+  User as UserIcon,
 } from 'lucide-react';
-import { CurrencyCode, ExpenseGroup, ThemePreference, UserProfile } from '../types';
-import { CURRENCY_LIST } from '../lib/currency';
-import { isBiometricAvailable, registerPasskey } from '../lib/biometric';
+import { CurrencyCode, ThemePreference, UserProfile } from '../types';
 import {
-  exportEncryptedKeyring,
-  getGroupKeyLocally,
-  hashPin,
-  importEncryptedKeyring,
-  importGroupKeyFromBase64,
-  saveGroupKeyLocally,
-} from '../lib/crypto';
+  COUNTRY_CURRENCY_OPTIONS,
+  CURRENCY_LIST,
+  detectDefaultCountryCode,
+  getCurrencyForCountry,
+} from '../lib/currency';
+import {
+  COUNTRY_DIAL_OPTIONS,
+  normalizePhoneE164,
+  splitE164Phone,
+} from '../lib/phone';
+import { generateCuteAvatarDataUrl, resizeImageToDataUrl } from '../lib/avatar';
+import {
+  getBiometricMethodLabel,
+  isBiometricAvailable,
+  registerPasskey,
+} from '../lib/biometric';
+import { hashPin } from '../lib/crypto';
 import { requestPushPermission } from '../lib/notifications';
 import { PWAInstallButton } from './PWAInstallButton';
+import { CustomSelect } from './CustomSelect';
+import { UPI_ID_PATTERN, UpiQrCard } from './UpiQrCard';
+import type { PhoneAvailabilityResult } from './AccountSetupWizard';
 
 interface SecurityVaultViewProps {
   profile: UserProfile;
-  activeGroup: ExpenseGroup | null;
+  googlePhotoUrl?: string | null;
+  hasPasswordProvider?: boolean;
   theme: ThemePreference;
   onThemeChange: (t: ThemePreference) => void;
   onUpdateProfile: (patch: Partial<UserProfile>) => Promise<void>;
-  onLockNow: () => void;
-  onKeyImported: () => void;
+  onProfileNameSaved?: (newName: string) => Promise<void>;
+  onProfileUpiSaved?: (newUpiId: string) => Promise<void>;
+  onSavePhoneNumber?: (e164Phone: string) => Promise<void>;
+  onCheckPhoneAvailability?: (e164Phone: string) => Promise<PhoneAvailabilityResult>;
+  onRequestPhoneChangeOtp?: (newE164Phone: string) => Promise<boolean>;
+  onVerifyAndSavePhoneChange?: (newE164Phone: string, otp: string) => Promise<void>;
+  onSetLoginPassword?: (password: string) => Promise<void>;
+  onSendSelfPasswordReset?: () => Promise<void>;
+  onOpenFullScreenQr?: () => void;
+  onRepeatWelcome?: () => void;
+  onReplayTutorial?: () => void;
 }
 
 export const SecurityVaultView: React.FC<SecurityVaultViewProps> = ({
   profile,
-  activeGroup,
+  googlePhotoUrl,
+  hasPasswordProvider = false,
   theme,
   onThemeChange,
   onUpdateProfile,
-  onLockNow,
-  onKeyImported,
+  onProfileNameSaved,
+  onProfileUpiSaved,
+  onSavePhoneNumber,
+  onCheckPhoneAvailability,
+  onRequestPhoneChangeOtp,
+  onVerifyAndSavePhoneChange,
+  onSetLoginPassword,
+  onSendSelfPasswordReset,
+  onOpenFullScreenQr,
+  onRepeatWelcome,
+  onReplayTutorial,
 }) => {
+  const initialPhoneParts = splitE164Phone(profile.phoneNumber, profile.country);
   const [bioSupported, setBioSupported] = useState(false);
+  const [nameInput, setNameInput] = useState(profile.displayName || '');
+  const [phoneDialCode, setPhoneDialCode] = useState(initialPhoneParts.dialCode);
+  const [phoneInput, setPhoneInput] = useState(initialPhoneParts.nationalNumber);
+  const [savingPhone, setSavingPhone] = useState(false);
+  const [pendingPhoneChange, setPendingPhoneChange] = useState<string | null>(null);
+  const [phoneOtpInput, setPhoneOtpInput] = useState('');
+  const [verifyingPhoneOtp, setVerifyingPhoneOtp] = useState(false);
+  const [loginPasswordInput, setLoginPasswordInput] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [sendingResetEmail, setSendingResetEmail] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [savingUpi, setSavingUpi] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [upiInput, setUpiInput] = useState(profile.upiId || '');
   const [pinInput, setPinInput] = useState('');
-  const [groupKeyStr, setGroupKeyStr] = useState<string>('');
-  const [importGroupKeyInput, setImportGroupKeyInput] = useState('');
-  const [backupPassphrase, setBackupPassphrase] = useState('');
-  const [exportedBundle, setExportedBundle] = useState('');
-  const [restoreBundle, setRestoreBundle] = useState('');
-  const [restorePass, setRestorePass] = useState('');
+  const [togglingExpenseBio, setTogglingExpenseBio] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState(false);
+  const biometricLabel = getBiometricMethodLabel();
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     isBiometricAvailable().then(setBioSupported);
   }, []);
 
   useEffect(() => {
-    setUpiInput(profile.upiId || '');
-  }, [profile.upiId]);
+    setNameInput(profile.displayName || '');
+  }, [profile.displayName]);
 
   useEffect(() => {
-    if (!activeGroup) {
-      setGroupKeyStr('');
-      return;
-    }
-    getGroupKeyLocally(activeGroup.id).then((k) => setGroupKeyStr(k || ''));
-  }, [activeGroup]);
+    const parts = splitE164Phone(profile.phoneNumber, profile.country);
+    setPhoneDialCode(parts.dialCode);
+    setPhoneInput(parts.nationalNumber);
+  }, [profile.phoneNumber, profile.country]);
+
+  useEffect(() => {
+    setPreviewFailed(false);
+  }, [profile.photoUrl, googlePhotoUrl]);
+
+  useEffect(() => {
+    setUpiInput(profile.upiId || '');
+  }, [profile.upiId]);
 
   const notify = (msg: string) => {
     setErrorMsg(null);
@@ -83,11 +138,214 @@ export const SecurityVaultView: React.FC<SecurityVaultViewProps> = ({
     setErrorMsg(err instanceof Error ? err.message : 'Operation failed.');
   };
 
+  const handleSaveDisplayName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = nameInput.trim();
+    if (!trimmed || trimmed.length > 80) {
+      fail(new Error('Name must be between 1 and 80 characters.'));
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      await onUpdateProfile({ displayName: trimmed });
+      if (onProfileNameSaved) {
+        await onProfileNameSaved(trimmed);
+      }
+      notify('Name updated.');
+    } catch (err) {
+      fail(err);
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleSavePhone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const normalized = normalizePhoneE164(phoneDialCode, phoneInput);
+    if (!normalized) {
+      fail(new Error('Enter a valid phone number (8 to 15 digits with country code).'));
+      return;
+    }
+
+    if (profile.phoneNumber && normalized === profile.phoneNumber) {
+      notify(`Phone number ${normalized} is already linked to your account.`);
+      return;
+    }
+
+    setSavingPhone(true);
+    try {
+      // Strictly enforce unique phone numbers before requesting OTP or saving
+      if (onCheckPhoneAvailability) {
+        const availability = await onCheckPhoneAvailability(normalized);
+        if (!availability.available) {
+          fail(
+            new Error(
+              'This phone number is already linked to another account. No two users can have the same phone number.'
+            )
+          );
+          return;
+        }
+      }
+
+      // Changing an existing linked phone number requires Email OTP verification when OTP server is available
+      if (profile.phoneNumber && onRequestPhoneChangeOtp && onVerifyAndSavePhoneChange) {
+        const otpSent = await onRequestPhoneChangeOtp(normalized);
+        if (otpSent) {
+          setPendingPhoneChange(normalized);
+          setPhoneOtpInput('');
+          notify(
+            `A 6-digit verification code has been sent to ${profile.email}. Enter it below to confirm your new phone number.`
+          );
+          return;
+        }
+      }
+
+      if (!onSavePhoneNumber) return;
+      await onSavePhoneNumber(normalized);
+      notify(`Phone number ${normalized} linked to your account.`);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setSavingPhone(false);
+    }
+  };
+
+  const handleConfirmPhoneOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingPhoneChange || !onVerifyAndSavePhoneChange) return;
+    const cleanOtp = phoneOtpInput.replace(/\D/g, '').trim();
+    if (cleanOtp.length !== 6) {
+      fail(new Error('Enter the 6-digit OTP sent to your email.'));
+      return;
+    }
+    setVerifyingPhoneOtp(true);
+    try {
+      await onVerifyAndSavePhoneChange(pendingPhoneChange, cleanOtp);
+      const confirmedPhone = pendingPhoneChange;
+      setPendingPhoneChange(null);
+      setPhoneOtpInput('');
+      notify(`Phone number updated to ${confirmedPhone}.`);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setVerifyingPhoneOtp(false);
+    }
+  };
+
+  const handleResendPhoneOtp = async () => {
+    if (!pendingPhoneChange || !onRequestPhoneChangeOtp) return;
+    setSavingPhone(true);
+    try {
+      await onRequestPhoneChangeOtp(pendingPhoneChange);
+      notify(`Verification code resent to ${profile.email}.`);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setSavingPhone(false);
+    }
+  };
+
+  const handleSaveLoginPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (loginPasswordInput.length < 6) {
+      fail(new Error('Login password must be at least 6 characters.'));
+      return;
+    }
+    if (!onSetLoginPassword) return;
+    setSavingPassword(true);
+    try {
+      await onSetLoginPassword(loginPasswordInput);
+      setLoginPasswordInput('');
+      notify('Login password saved. You can now sign in with your linked phone number or email.');
+    } catch (err) {
+      fail(err);
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const handleSendResetEmail = async () => {
+    if (!onSendSelfPasswordReset) return;
+    setSendingResetEmail(true);
+    try {
+      await onSendSelfPasswordReset();
+      notify(`Password reset email sent to ${profile.email}.`);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setSendingResetEmail(false);
+    }
+  };
+
+  const handleSaveUpiId = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = upiInput.trim();
+    if (trimmed && (!UPI_ID_PATTERN.test(trimmed) || trimmed.length > 100)) {
+      fail(new Error('Enter a valid UPI ID (for example, name@okaxis), or leave empty to clear.'));
+      return;
+    }
+    setSavingUpi(true);
+    try {
+      await onUpdateProfile({ upiId: trimmed });
+      if (onProfileUpiSaved) {
+        await onProfileUpiSaved(trimmed);
+      }
+      notify(trimmed ? `UPI ID "${trimmed}" saved.` : 'UPI ID cleared.');
+    } catch (err) {
+      fail(err);
+    } finally {
+      setSavingUpi(false);
+    }
+  };
+
+  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      fail(new Error('Please select a valid image file.'));
+      return;
+    }
+    setUploadingPhoto(true);
+    try {
+      const compressedDataUrl = await resizeImageToDataUrl(file);
+      await onUpdateProfile({ photoUrl: compressedDataUrl });
+      setPreviewFailed(false);
+      notify('Profile photo updated.');
+    } catch (err) {
+      fail(err);
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleAssignCuteAvatar = async () => {
+    setUploadingPhoto(true);
+    try {
+      const avatar = generateCuteAvatarDataUrl(`${profile.uid}-${Date.now()}-${Math.random()}`);
+      await onUpdateProfile({ photoUrl: avatar });
+      setPreviewFailed(false);
+      notify('Avatar updated.');
+    } catch (err) {
+      fail(err);
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const effectivePhoto = profile.photoUrl || googlePhotoUrl || '';
+  const initials = (profile.displayName || profile.email || 'U')
+    .split(' ')
+    .map((p) => p[0])
+    .join('')
+    .toUpperCase()
+    .slice(0, 2);
+
   const handleEnrollPasskey = async () => {
     try {
       const credId = await registerPasskey(profile.uid, profile.email, profile.displayName);
-      await onUpdateProfile({ webauthnCredentialId: credId, biometricEnabled: true });
-      notify('WebAuthn Passkey registered and biometric vault lock enabled.');
+      await onUpdateProfile({ webauthnCredentialId: credId, biometricEnabled: false });
+      notify(`${biometricLabel} passkey enrolled.`);
     } catch (err) {
       fail(err);
     }
@@ -101,20 +359,55 @@ export const SecurityVaultView: React.FC<SecurityVaultViewProps> = ({
     }
     try {
       const pinHash = await hashPin(pinInput, profile.uid);
-      await onUpdateProfile({ pinHash, biometricEnabled: true });
+      await onUpdateProfile({ pinHash, biometricEnabled: false });
       setPinInput('');
-      notify('Vault PIN saved and lock enabled.');
+      notify('Fallback PIN saved.');
     } catch (err) {
       fail(err);
     }
   };
 
-  const handleToggleLock = async () => {
+  const handleToggleExpenseBiometric = async () => {
+    setTogglingExpenseBio(true);
     try {
-      await onUpdateProfile({ biometricEnabled: !profile.biometricEnabled });
-      notify(!profile.biometricEnabled ? 'Launch lock enabled.' : 'Launch lock disabled.');
+      if (profile.expenseBiometricEnabled) {
+        await onUpdateProfile({ expenseBiometricEnabled: false });
+        notify('Biometric verification disabled.');
+      } else {
+        if (!profile.webauthnCredentialId && bioSupported) {
+          try {
+            const credId = await registerPasskey(profile.uid, profile.email, profile.displayName);
+            await onUpdateProfile({
+              webauthnCredentialId: credId,
+              expenseBiometricEnabled: true,
+            });
+            notify(`${biometricLabel} enabled for new expenses.`);
+            return;
+          } catch (err) {
+            if (profile.pinHash) {
+              await onUpdateProfile({ expenseBiometricEnabled: true });
+              notify('Enabled using fallback PIN.');
+              return;
+            }
+            fail(err);
+            return;
+          }
+        }
+        if (!profile.webauthnCredentialId && !bioSupported && !profile.pinHash) {
+          fail(
+            new Error(
+              'Platform biometrics are unavailable in this browser. Set a 6-digit fallback PIN below before enabling expense verification.'
+            )
+          );
+          return;
+        }
+        await onUpdateProfile({ expenseBiometricEnabled: true });
+        notify('Biometric verification enabled.');
+      }
     } catch (err) {
       fail(err);
+    } finally {
+      setTogglingExpenseBio(false);
     }
   };
 
@@ -125,86 +418,46 @@ export const SecurityVaultView: React.FC<SecurityVaultViewProps> = ({
         await onUpdateProfile({ notificationsEnabled: true });
         notify(
           perm === 'granted'
-            ? 'Browser push notifications and budget alerts active.'
-            : 'In-app alerts enabled (browser notification permission was blocked).'
+            ? 'Push alerts enabled.'
+            : 'In-app alerts enabled.'
         );
       } else {
         await onUpdateProfile({ notificationsEnabled: false });
-        notify('Push notification alerts paused.');
+        notify('Push alerts paused.');
       }
     } catch (err) {
       fail(err);
     }
   };
 
-  const handleCopyGroupKey = async () => {
-    if (!groupKeyStr) return;
-    await navigator.clipboard.writeText(groupKeyStr);
-    setCopiedKey(true);
-    setTimeout(() => setCopiedKey(false), 1800);
-  };
+  const currencyOptions = CURRENCY_LIST.map((c) => ({
+    value: c.code,
+    label: `${c.code} (${c.symbol}) — ${c.name}`,
+  }));
 
-  const handleImportGroupKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeGroup || !importGroupKeyInput.trim()) return;
+  const countryOptions = COUNTRY_CURRENCY_OPTIONS.map((c) => ({
+    value: c.code,
+    label: `${c.name} (${c.currency})`,
+  }));
+
+  const activeCountryCode = profile.country || detectDefaultCountryCode();
+
+  const handleCountryChange = async (countryCode: string) => {
+    const mappedCurrency = getCurrencyForCountry(countryCode);
     try {
-      await importGroupKeyFromBase64(importGroupKeyInput.trim());
-      await saveGroupKeyLocally(activeGroup.id, importGroupKeyInput.trim());
-      setGroupKeyStr(importGroupKeyInput.trim());
-      setImportGroupKeyInput('');
-      onKeyImported();
-      notify(`Imported AES-256 key for ${activeGroup.name}.`);
+      await onUpdateProfile({ country: countryCode, defaultCurrency: mappedCurrency });
+      const countryName =
+        COUNTRY_CURRENCY_OPTIONS.find((c) => c.code === countryCode)?.name || countryCode;
+      notify(`Country set to ${countryName} (${mappedCurrency}).`);
     } catch (err) {
       fail(err);
-    }
-  };
-
-  const handleExportKeyring = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (backupPassphrase.length < 6) {
-      fail(new Error('Use at least 6 characters for your keyring backup passphrase.'));
-      return;
-    }
-    try {
-      const bundle = await exportEncryptedKeyring(backupPassphrase);
-      setExportedBundle(bundle);
-      await onUpdateProfile({ keyringBackup: bundle });
-      notify('Encrypted keyring backup generated and saved to your account.');
-    } catch (err) {
-      fail(err);
-    }
-  };
-
-  const handleRestoreKeyring = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const source = restoreBundle.trim() || profile.keyringBackup || '';
-    if (!source || !restorePass) {
-      fail(new Error('Provide both the encrypted backup and passphrase.'));
-      return;
-    }
-    try {
-      const count = await importEncryptedKeyring(source, restorePass);
-      setRestorePass('');
-      onKeyImported();
-      notify(`Restored ${count} group encryption keys to this device.`);
-    } catch {
-      fail(new Error('Incorrect passphrase or malformed keyring backup.'));
     }
   };
 
   return (
-    <div className="space-y-6 max-w-4xl">
-      <div>
-        <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
-          Security Vault, Account Preferences &amp; PWA
-        </h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          Configure account currency, WebAuthn biometrics, AES-256-GCM keys, push alerts, and offline PWA installation.
-        </p>
-      </div>
-
+    <div className="space-y-6 w-full max-w-4xl min-w-0">
       {statusMsg && (
-        <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-200">
+        <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-700 dark:text-emerald-400">
           {statusMsg}
         </div>
       )}
@@ -214,132 +467,437 @@ export const SecurityVaultView: React.FC<SecurityVaultViewProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <section className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
+      {/* Profile, Appearance & UPI ID */}
+      <section className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-5 min-w-0">
+        <div className="space-y-0.5 min-w-0">
+          <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+            <UserIcon className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+            <span>Profile</span>
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+            {profile.email}
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center min-w-0">
+          <div className="md:col-span-5 flex flex-col sm:flex-row items-start sm:items-center gap-3.5 sm:gap-4 min-w-0">
+            <div className="relative shrink-0">
+              {effectivePhoto && !previewFailed ? (
+                <img
+                  src={effectivePhoto}
+                  alt={profile.displayName}
+                  referrerPolicy="no-referrer"
+                  onError={() => setPreviewFailed(true)}
+                  className="w-16 h-16 rounded-full object-cover border-2 border-slate-200 dark:border-slate-700"
+                />
+              ) : (
+                <div className="w-16 h-16 rounded-full bg-emerald-700 dark:bg-emerald-400 text-white dark:text-slate-950 font-display text-lg font-bold flex items-center justify-center">
+                  {initials}
+                </div>
+              )}
+            </div>
+            <div className="w-full sm:w-auto sm:flex-1 min-w-0">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handlePhotoFileChange}
+                className="hidden"
+              />
+              <div className="grid grid-cols-2 sm:flex sm:flex-nowrap items-center gap-2 w-full">
+                <button
+                  type="button"
+                  disabled={uploadingPhoto}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="min-w-0 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 disabled:opacity-60 text-white dark:text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{uploadingPhoto ? 'Saving...' : 'Upload Photo'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={uploadingPhoto}
+                  onClick={handleAssignCuteAvatar}
+                  className="min-w-0 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Shuffle className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                  <span className="truncate">Shuffle Avatar</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="md:col-span-7 min-w-0">
+            <form onSubmit={handleSaveDisplayName} className="space-y-1.5 min-w-0">
+              <label htmlFor="profile-display-name" className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                Name
+              </label>
+              <div className="flex items-center gap-2 min-w-0">
+                <input
+                  id="profile-display-name"
+                  type="text"
+                  maxLength={80}
+                  value={nameInput}
+                  onChange={(e) => setNameInput(e.target.value)}
+                  placeholder="Your name"
+                  className="min-w-0 flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
+                  required
+                />
+                <button
+                  type="submit"
+                  disabled={savingProfile}
+                  className="min-h-[42px] w-[96px] sm:w-[112px] px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 disabled:opacity-60 text-white dark:text-slate-950 text-xs font-semibold flex items-center justify-center shrink-0 cursor-pointer whitespace-nowrap"
+                >
+                  {savingProfile ? 'Saving...' : 'Save Name'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        {/* Linked Phone Number (Email OTP required when changing an existing number) */}
+        {(onSavePhoneNumber || onRequestPhoneChangeOtp) && (
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3 min-w-0">
+            <form onSubmit={handleSavePhone} className="space-y-2 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="profile-phone"
+                  className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5"
+                >
+                  <Phone className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                  <span>Linked Phone Number</span>
+                </label>
+                {profile.phoneNumber && (
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Email OTP required to change
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <select
+                    aria-label="Country dial code"
+                    value={phoneDialCode}
+                    onChange={(e) => {
+                      setPhoneDialCode(e.target.value);
+                      setPendingPhoneChange(null);
+                    }}
+                    className="min-h-[42px] w-[88px] shrink-0 px-2 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
+                  >
+                    {COUNTRY_DIAL_OPTIONS.map((opt) => (
+                      <option key={`${opt.countryCode}-${opt.dialCode}`} value={opt.dialCode}>
+                        {opt.countryCode} {opt.dialCode}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    id="profile-phone"
+                    type="tel"
+                    inputMode="tel"
+                    maxLength={18}
+                    value={phoneInput}
+                    onChange={(e) => {
+                      setPhoneInput(e.target.value.replace(/[^\d\s-]/g, ''));
+                      setPendingPhoneChange(null);
+                    }}
+                    placeholder="98765 43210"
+                    className="min-w-0 flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingPhone || verifyingPhoneOtp}
+                  className="min-h-[42px] w-full sm:w-[112px] px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 disabled:opacity-60 text-white dark:text-slate-950 text-xs font-semibold flex items-center justify-center shrink-0 cursor-pointer whitespace-nowrap"
+                >
+                  {savingPhone
+                    ? 'Sending...'
+                    : profile.phoneNumber && onRequestPhoneChangeOtp
+                    ? 'Send OTP'
+                    : 'Save Phone'}
+                </button>
+              </div>
+            </form>
+
+            {pendingPhoneChange && (
+              <form
+                onSubmit={handleConfirmPhoneOtp}
+                className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-900 space-y-2.5"
+              >
+                <div className="flex items-start gap-2">
+                  <Mail className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+                      Enter the 6-digit OTP sent to{' '}
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {profile.email}
+                      </span>{' '}
+                      to change your phone number to{' '}
+                      <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                        {pendingPhoneChange}
+                      </span>
+                      .
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Can&apos;t find it? Check your Spam folder and search for &ldquo;PaySplitr&rdquo;.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
+                  <input
+                    id="profile-phone-otp"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={phoneOtpInput}
+                    onChange={(e) => setPhoneOtpInput(e.target.value.replace(/\D/g, ''))}
+                    placeholder="6-digit email OTP"
+                    className="min-w-0 flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-slate-100 font-mono text-sm tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
+                    required
+                  />
+                  <button
+                    type="submit"
+                    disabled={verifyingPhoneOtp || phoneOtpInput.length !== 6}
+                    className="min-h-[42px] w-full sm:w-[112px] px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 disabled:opacity-60 text-white dark:text-slate-950 text-xs font-semibold flex items-center justify-center shrink-0 cursor-pointer whitespace-nowrap"
+                  >
+                    {verifyingPhoneOtp ? 'Verifying...' : 'Verify OTP'}
+                  </button>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    disabled={savingPhone || verifyingPhoneOtp}
+                    onClick={handleResendPhoneOtp}
+                    className="font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer disabled:opacity-60"
+                  >
+                    Resend OTP
+                  </button>
+                  <button
+                    type="button"
+                    disabled={verifyingPhoneOtp}
+                    onClick={() => {
+                      setPendingPhoneChange(null);
+                      setPhoneOtpInput('');
+                    }}
+                    className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+
+        {/* Login Password (for Phone Number / Email Sign-In) */}
+        {(onSetLoginPassword || onSendSelfPasswordReset) && (
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="profile-login-password"
+                className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5"
+              >
+                <Lock className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                <span>{hasPasswordProvider ? 'Login Password' : 'Set Login Password'}</span>
+              </label>
+              {onSendSelfPasswordReset && (
+                <button
+                  type="button"
+                  disabled={sendingResetEmail}
+                  onClick={handleSendResetEmail}
+                  className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer disabled:opacity-60"
+                >
+                  {sendingResetEmail ? 'Sending...' : 'Reset via Email'}
+                </button>
+              )}
+            </div>
+            {onSetLoginPassword && (
+              <form
+                onSubmit={handleSaveLoginPassword}
+                className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0"
+              >
+                <input
+                  id="profile-login-password"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={6}
+                  value={loginPasswordInput}
+                  onChange={(e) => setLoginPasswordInput(e.target.value)}
+                  placeholder={
+                    hasPasswordProvider
+                      ? 'Enter new password (min 6 chars)'
+                      : 'Add a password for phone-number sign-in'
+                  }
+                  className="min-w-0 flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
+                />
+                <button
+                  type="submit"
+                  disabled={savingPassword}
+                  className="min-h-[42px] w-full sm:w-[112px] px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 disabled:opacity-60 text-white dark:text-slate-950 text-xs font-semibold flex items-center justify-center shrink-0 cursor-pointer whitespace-nowrap"
+                >
+                  {savingPassword ? 'Saving...' : 'Save Password'}
+                </button>
+              </form>
+            )}
+          </div>
+        )}
+
+        {/* Appearance (Theme Mode) */}
+        <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2 min-w-0">
+          <span className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+            Appearance
+          </span>
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            {(
+              [
+                { id: 'system', label: 'System', Icon: Monitor },
+                { id: 'light', label: 'Light', Icon: Sun },
+                { id: 'dark', label: 'Dark', Icon: Moon },
+              ] as const
+            ).map(({ id, label, Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  onThemeChange(id);
+                  onUpdateProfile({ themePreference: id });
+                }}
+                className={`min-w-0 min-h-[40px] px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  theme === id
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* UPI ID */}
+        <form
+          onSubmit={handleSaveUpiId}
+          className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2 min-w-0"
+        >
+          <label
+            htmlFor="acct-upi"
+            className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5"
+          >
+            <QrCode className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+            <span>Your UPI ID</span>
+          </label>
+          <div className="flex items-center gap-2 min-w-0">
+            <input
+              id="acct-upi"
+              type="text"
+              maxLength={100}
+              value={upiInput}
+              onChange={(e) => setUpiInput(e.target.value)}
+              placeholder="yourname@okaxis or 9876543210@ybl"
+              className="min-w-0 flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
+            />
+            <button
+              type="submit"
+              disabled={savingUpi}
+              className="min-h-[42px] w-[96px] sm:w-[112px] px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 disabled:opacity-60 text-white dark:text-slate-950 text-xs font-semibold flex items-center justify-center shrink-0 cursor-pointer whitespace-nowrap"
+            >
+              {savingUpi ? 'Saving...' : 'Save UPI ID'}
+            </button>
+          </div>
+
+          {UPI_ID_PATTERN.test((upiInput || profile.upiId || '').trim()) && (
+            <div className="pt-3">
+              <UpiQrCard
+                upiId={(upiInput || profile.upiId || '').trim()}
+                payeeName={nameInput.trim() || profile.displayName}
+                size="inline"
+                onExpandFullScreen={onOpenFullScreenQr}
+              />
+            </div>
+          )}
+        </form>
+      </section>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6 min-w-0">
+        <section className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 min-w-0">
           <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
-            Account Currency, UPI &amp; Appearance
+            Currency
           </h3>
 
           <div>
-            <label htmlFor="acct-currency" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-              Default Account Reporting Currency
+            <label htmlFor="acct-country" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5 flex items-center gap-1.5">
+              <Globe className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span>Present Country</span>
             </label>
-            <select
+            <CustomSelect
+              id="acct-country"
+              value={activeCountryCode}
+              onChange={handleCountryChange}
+              options={countryOptions}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="acct-currency" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+              Primary Currency
+            </label>
+            <CustomSelect
               id="acct-currency"
               value={profile.defaultCurrency}
-              onChange={(e) => onUpdateProfile({ defaultCurrency: e.target.value as CurrencyCode })}
-              className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm"
-            >
-              {CURRENCY_LIST.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.code} ({c.symbol}) — {c.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor="acct-upi" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-              Your UPI ID (for receiving trip settlements)
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="acct-upi"
-                type="text"
-                value={upiInput}
-                onChange={(e) => setUpiInput(e.target.value)}
-                placeholder="yourname@okaxis"
-                className="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-sm"
-              />
-              <button
-                type="button"
-                onClick={() => onUpdateProfile({ upiId: upiInput.trim() }).then(() => notify('UPI ID updated.'))}
-                className="min-h-[44px] px-4 rounded-xl bg-slate-900 dark:bg-emerald-600 text-white text-xs font-medium cursor-pointer"
-              >
-                Save
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-              Theme Mode
-            </span>
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-              {(
-                [
-                  { id: 'system', label: 'System', Icon: Monitor },
-                  { id: 'light', label: 'Light', Icon: Sun },
-                  { id: 'dark', label: 'Dark', Icon: Moon },
-                ] as const
-              ).map(({ id, label, Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => {
-                    onThemeChange(id);
-                    onUpdateProfile({ themePreference: id });
-                  }}
-                  className={`min-h-[38px] rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
-                    theme === id
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{label}</span>
-                </button>
-              ))}
-            </div>
+              onChange={(val) => onUpdateProfile({ defaultCurrency: val as CurrencyCode })}
+              options={currencyOptions}
+            />
           </div>
         </section>
 
-        <section className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-              <Fingerprint className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>Biometric Passkey &amp; PIN Lock</span>
-            </h3>
+        <section className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 min-w-0">
+          <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+            <Fingerprint className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+            <span>Biometric Expense Verification</span>
+          </h3>
+
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 min-w-0">
+            <p className="text-xs font-semibold text-slate-900 dark:text-white min-w-0">
+              Require Biometrics When Adding an Expense
+            </p>
             <button
               type="button"
-              onClick={onLockNow}
-              className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
+              role="switch"
+              aria-checked={Boolean(profile.expenseBiometricEnabled)}
+              aria-label="Require biometrics when adding a new expense"
+              disabled={togglingExpenseBio}
+              onClick={handleToggleExpenseBiometric}
+              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-60 cursor-pointer ${
+                profile.expenseBiometricEnabled
+                  ? 'bg-emerald-700 dark:bg-emerald-400'
+                  : 'bg-slate-300 dark:bg-slate-700'
+              }`}
             >
-              <Lock className="w-3.5 h-3.5" />
-              <span>Lock Vault Now</span>
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white dark:bg-slate-950 shadow-xs transition-transform ${
+                  profile.expenseBiometricEnabled ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
             </button>
           </div>
 
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {bioSupported
-              ? 'Platform authenticator detected (Touch ID / Face ID / Windows Hello).'
-              : 'Hardware Passkey not available in this browser context; 6-digit PIN fallback is active.'}
-          </p>
-
-          <div className="flex flex-wrap gap-2">
+          <div>
             <button
               type="button"
               onClick={handleEnrollPasskey}
-              className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium flex items-center gap-2 cursor-pointer"
+              className="w-full sm:w-auto min-h-[42px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 text-white dark:text-slate-950 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
             >
-              <Fingerprint className="w-4 h-4" />
-              <span>{profile.webauthnCredentialId ? 'Re-enroll Passkey' : 'Enroll WebAuthn Passkey'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleToggleLock}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
-            >
-              {profile.biometricEnabled ? 'Launch Lock: Active' : 'Launch Lock: Off'}
+              <Fingerprint className="w-4 h-4 shrink-0" />
+              <span>{profile.webauthnCredentialId ? 'Re-enroll Passkey' : 'Enroll Passkey'}</span>
             </button>
           </div>
 
-          <form onSubmit={handleSavePin} className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+          <form onSubmit={handleSavePin} className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5 min-w-0">
             <label htmlFor="new-pin" className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-              Set / Update 6-Digit Fallback PIN
+              6-Digit Fallback PIN
             </label>
-            <div className="flex gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <input
                 id="new-pin"
                 type="password"
@@ -348,13 +906,13 @@ export const SecurityVaultView: React.FC<SecurityVaultViewProps> = ({
                 value={pinInput}
                 onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ''))}
                 placeholder="6 digits"
-                className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-sm"
+                className="min-w-0 flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
               />
               <button
                 type="submit"
-                className="min-h-[42px] px-4 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[42px] w-[96px] sm:w-[112px] px-2.5 sm:px-3 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
               >
-                <KeyRound className="w-3.5 h-3.5" />
+                <KeyRound className="w-3.5 h-3.5 shrink-0" />
                 <span>Set PIN</span>
               </button>
             </div>
@@ -362,139 +920,23 @@ export const SecurityVaultView: React.FC<SecurityVaultViewProps> = ({
         </section>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <section className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
-          <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            <span>AES-256-GCM Group Encryption Keys</span>
-          </h3>
+      <section className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 min-w-0">
+        <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+          Alerts &amp; App
+        </h3>
 
-          {activeGroup ? (
-            <div className="space-y-3">
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Active Group: <strong className="text-slate-800 dark:text-slate-200">{activeGroup.name}</strong> · Fingerprint{' '}
-                <span className="font-mono">{activeGroup.keyFingerprint}</span>
-              </p>
-
-              {groupKeyStr ? (
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    readOnly
-                    value={groupKeyStr}
-                    aria-label="Current group encryption key"
-                    className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleCopyGroupKey}
-                    className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                  >
-                    {copiedKey ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedKey ? 'Copied' : 'Copy'}</span>
-                  </button>
-                </div>
-              ) : (
-                <p className="text-xs text-amber-600 dark:text-amber-400">
-                  Key not found on this device. Import the group key below to decrypt notes.
-                </p>
-              )}
-
-              <form onSubmit={handleImportGroupKey} className="flex gap-2">
-                <input
-                  type="text"
-                  value={importGroupKeyInput}
-                  onChange={(e) => setImportGroupKeyInput(e.target.value)}
-                  placeholder="Paste group base64 key..."
-                  className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-xs"
-                />
-                <button
-                  type="submit"
-                  className="min-h-[40px] px-3.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-xs font-medium cursor-pointer"
-                >
-                  Import
-                </button>
-              </form>
-            </div>
-          ) : (
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Select or create a group to view its AES-256-GCM key.
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
+          <div className="flex items-center justify-between gap-2.5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 min-w-0">
+            <p className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-2 min-w-0">
+              <Bell className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span className="truncate">Debt &amp; Budget Push Alerts</span>
             </p>
-          )}
-
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-            <form onSubmit={handleExportKeyring} className="flex gap-2">
-              <input
-                type="password"
-                value={backupPassphrase}
-                onChange={(e) => setBackupPassphrase(e.target.value)}
-                placeholder="Backup passphrase (min 6 chars)"
-                className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs"
-              />
-              <button
-                type="submit"
-                className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
-              >
-                Backup Keys
-              </button>
-            </form>
-            {exportedBundle && (
-              <textarea
-                readOnly
-                rows={2}
-                value={exportedBundle}
-                className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-[11px]"
-              />
-            )}
-
-            <form onSubmit={handleRestoreKeyring} className="space-y-2">
-              <div className="flex gap-2">
-                <input
-                  type="password"
-                  value={restorePass}
-                  onChange={(e) => setRestorePass(e.target.value)}
-                  placeholder="Passphrase to restore cloud/pasted backup"
-                  className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs"
-                />
-                <button
-                  type="submit"
-                  className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer"
-                >
-                  Restore
-                </button>
-              </div>
-              <input
-                type="text"
-                value={restoreBundle}
-                onChange={(e) => setRestoreBundle(e.target.value)}
-                placeholder={profile.keyringBackup ? 'Optional: leave blank to restore from cloud backup' : 'Paste encrypted keyring JSON'}
-                className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-[11px]"
-              />
-            </form>
-          </div>
-        </section>
-
-        <section className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
-          <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
-            Push Alerts &amp; Progressive Web App
-          </h3>
-
-          <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-            <div className="space-y-0.5">
-              <p className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
-                <Bell className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>Debt &amp; Budget Push Alerts</span>
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Alerts at 80% / 100% group budget and pending debt reminders.
-              </p>
-            </div>
             <button
               type="button"
               onClick={handleToggleNotifications}
-              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap ${
+              className={`min-h-[40px] w-[92px] sm:w-[112px] px-2.5 sm:px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-center shrink-0 cursor-pointer whitespace-nowrap ${
                 profile.notificationsEnabled
-                  ? 'bg-emerald-600 text-white'
+                  ? 'bg-emerald-700 dark:bg-emerald-400 text-white dark:text-slate-950'
                   : 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
               }`}
             >
@@ -502,14 +944,46 @@ export const SecurityVaultView: React.FC<SecurityVaultViewProps> = ({
             </button>
           </div>
 
-          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
-            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              SplitLedger runs as a browser-native Progressive Web App with Workbox caching and Firestore IndexedDB offline sync—no app store installation needed.
-            </p>
-            <PWAInstallButton />
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2.5 min-w-0">
+            <span className="text-xs font-semibold text-slate-900 dark:text-white truncate min-w-0">
+              Install App
+            </span>
+            <div className="shrink-0">
+              <PWAInstallButton compact />
+            </div>
           </div>
-        </section>
-      </div>
+        </div>
+
+        {(onRepeatWelcome || onReplayTutorial) && (
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
+            <p className="text-xs font-semibold text-slate-900 dark:text-white">
+              Onboarding &amp; Tour
+            </p>
+            <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2.5 w-full sm:w-auto min-w-0">
+              {onRepeatWelcome && (
+                <button
+                  type="button"
+                  onClick={onRepeatWelcome}
+                  className="w-full sm:w-auto min-h-[42px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 text-white dark:text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>Repeat Account Welcome</span>
+                </button>
+              )}
+              {onReplayTutorial && (
+                <button
+                  type="button"
+                  onClick={onReplayTutorial}
+                  className="w-full sm:w-auto min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                  <span>Quick Home Tour</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
     </div>
   );
 };

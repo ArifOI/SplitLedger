@@ -16,20 +16,40 @@ export type SettlementMethod = 'upi_qr' | 'razorpay_sim' | 'stripe_sim' | 'cash'
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 
-export type GroupKind = 'trip' | 'household';
+export type GroupKind = 'trip' | 'household' | 'direct';
 
 export interface UserProfile {
   uid: string;
   displayName: string;
   email: string;
+  photoUrl?: string;
   defaultCurrency: CurrencyCode;
+  groupCurrencies?: Record<string, CurrencyCode>;
+  pinnedGroupIds?: string[];
   themePreference: ThemePreference;
   biometricEnabled: boolean;
+  expenseBiometricEnabled?: boolean;
   pinHash?: string;
   webauthnCredentialId?: string;
   keyringBackup?: string;
   notificationsEnabled: boolean;
   upiId?: string;
+  phoneNumber?: string;
+  phoneHash?: string;
+  country?: string;
+  onboardingCompleted?: boolean;
+  tutorialSeen?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PhoneRegistryEntry {
+  phoneHash: string;
+  uid: string;
+  maskedEmail: string;
+  encryptedEmail: string;
+  encryptedEmailIv: string;
+  authMethod: 'google' | 'password';
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -37,15 +57,19 @@ export interface UserProfile {
 export interface ExpenseGroup {
   id: string;
   ownerId: string;
+  ownerDisplayName?: string;
+  peerDisplayName?: string;
   memberUids: string[];
   kind: GroupKind;
   name: string;
+  tripDate?: string;
+  archived?: boolean;
   encryptedMeta?: string;
   encryptedMetaIv?: string;
   baseCurrency: CurrencyCode;
   budgetLimit: number;
   inviteCode: string;
-  keyFingerprint: string;
+  keyFingerprint?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -84,8 +108,11 @@ export interface GroupExpense {
   splits: Record<string, number>;
   category: ExpenseCategory;
   expenseDate: string;
-  encryptedPayload: string;
-  encryptedIv: string;
+  title?: string;
+  notes?: string;
+  merchant?: string;
+  encryptedPayload?: string;
+  encryptedIv?: string;
   fallbackTitle: string;
   createdBy: string;
   createdAt?: unknown;
@@ -113,6 +140,7 @@ export interface GroupSettlement {
   method: SettlementMethod;
   status: 'completed';
   transactionRef: string;
+  memo?: string;
   encryptedMemo?: string;
   encryptedMemoIv?: string;
   createdBy: string;
@@ -153,4 +181,16 @@ export interface SimplifiedDebt {
   toName: string;
   toUpiId?: string;
   amountBase: number;
+}
+
+export interface GroupMessage {
+  id: string;
+  groupId: string;
+  groupMemberUids: string[];
+  senderUid: string;
+  senderName: string;
+  text: string;
+  sentAtMs: number;
+  createdAt?: unknown;
+  hasPendingWrites?: boolean;
 }
