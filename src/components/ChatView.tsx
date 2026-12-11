@@ -92,7 +92,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   return (
-    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col h-[calc(100dvh-13.5rem)] sm:h-[calc(100dvh-14.5rem)] lg:h-[calc(100vh-17.5rem)] min-h-[195px] lg:min-h-[420px] max-h-[720px] overflow-hidden">
+    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col h-[calc(100dvh-15.5rem-env(safe-area-inset-bottom,0px))] sm:h-[calc(100dvh-15.5rem)] lg:h-[calc(100vh-17.5rem)] min-h-[220px] lg:min-h-[420px] max-h-[720px] overflow-hidden">
       {/* Chat Header */}
       <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
         <div className="min-w-0">

@@ -477,7 +477,7 @@
         },
         "alertType": {
           "type": "string",
-          "enum": ["budget_80", "budget_100", "pending_debt", "settlement_received"]
+          "enum": ["budget_80", "budget_100", "pending_debt", "settlement_received", "new_expense", "friend_joined", "new_message"]
         },
         "title": {
           "type": "string",

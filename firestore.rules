@@ -99,7 +99,7 @@ service cloud.firestore {
       return data.id is string && data.id == alertId && isValidId(data.id) &&
         data.userId is string && data.userId == userId && isValidId(data.userId) &&
         data.groupId is string && isValidId(data.groupId) &&
-        data.alertType in ['budget_80', 'budget_100', 'pending_debt', 'settlement_received'] &&
+        data.alertType in ['budget_80', 'budget_100', 'pending_debt', 'settlement_received', 'new_expense', 'friend_joined', 'new_message'] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
         data.read is bool &&

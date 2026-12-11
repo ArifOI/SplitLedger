@@ -36,7 +36,11 @@ import {
   registerPasskey,
 } from '../lib/biometric';
 import { hashPin } from '../lib/crypto';
-import { requestPushPermission } from '../lib/notifications';
+import {
+  dispatchBrowserNotification,
+  getPushNotificationStatus,
+  requestPushPermission,
+} from '../lib/notifications';
 import { PWAInstallButton } from './PWAInstallButton';
 import { CustomSelect } from './CustomSelect';
 import { UPI_ID_PATTERN, UpiQrCard } from './UpiQrCard';
@@ -415,17 +419,25 @@ export const SecurityVaultView: React.FC<SecurityVaultViewProps> = ({
 
   const handleToggleNotifications = async () => {
     try {
-      if (!profile.notificationsEnabled) {
+      const currentPerm = getPushNotificationStatus();
+      if (!profile.notificationsEnabled || currentPerm === 'default') {
         const perm = await requestPushPermission();
         await onUpdateProfile({ notificationsEnabled: true });
-        notify(
-          perm === 'granted'
-            ? 'Push alerts enabled.'
-            : 'In-app alerts enabled.'
-        );
+        if (perm === 'granted') {
+          await dispatchBrowserNotification(
+            'PaySplitr Push Alerts Active',
+            'You will be notified for new expenses, friends joining, and incoming chat messages.',
+            { tag: 'paysplitr-welcome-push' }
+          );
+          notify('Push notifications enabled.');
+        } else if (currentPerm === 'ios-needs-install') {
+          notify('In-app alerts enabled. Add PaySplitr to your Home Screen for iOS push banners.');
+        } else {
+          notify('In-app alerts enabled. Allow notifications in device settings for push banners.');
+        }
       } else {
         await onUpdateProfile({ notificationsEnabled: false });
-        notify('Push alerts paused.');
+        notify('Push notifications paused.');
       }
     } catch (err) {
       fail(err);
@@ -937,20 +949,29 @@ export const SecurityVaultView: React.FC<SecurityVaultViewProps> = ({
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
           <div className="flex items-center justify-between gap-2.5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 min-w-0">
-            <p className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-2 min-w-0">
-              <Bell className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-              <span className="truncate">Debt &amp; Budget Push Alerts</span>
-            </p>
+            <div className="flex items-start gap-2 min-w-0">
+              <Bell className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                  Push Notifications
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  Expenses, chats, friends &amp; budget
+                </p>
+              </div>
+            </div>
             <button
               type="button"
               onClick={handleToggleNotifications}
               className={`min-h-[40px] w-[92px] sm:w-[112px] px-2.5 sm:px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-center shrink-0 cursor-pointer whitespace-nowrap ${
-                profile.notificationsEnabled
+                profile.notificationsEnabled && getPushNotificationStatus() === 'granted'
                   ? 'bg-emerald-700 dark:bg-emerald-400 text-white dark:text-slate-950'
                   : 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
               }`}
             >
-              {profile.notificationsEnabled ? 'Enabled' : 'Enable'}
+              {profile.notificationsEnabled && getPushNotificationStatus() === 'granted'
+                ? 'Enabled'
+                : 'Enable'}
             </button>
           </div>
 

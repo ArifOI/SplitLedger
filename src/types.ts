@@ -167,7 +167,14 @@ export interface UserAlert {
   id: string;
   userId: string;
   groupId: string;
-  alertType: 'budget_80' | 'budget_100' | 'pending_debt' | 'settlement_received';
+  alertType:
+    | 'budget_80'
+    | 'budget_100'
+    | 'pending_debt'
+    | 'settlement_received'
+    | 'new_expense'
+    | 'friend_joined'
+    | 'new_message';
   title: string;
   message: string;
   read: boolean;

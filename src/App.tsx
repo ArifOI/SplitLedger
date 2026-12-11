@@ -110,7 +110,12 @@ import {
   computeGroupBalances,
   simplifyDebts,
 } from './lib/balances';
-import { dispatchBrowserNotification } from './lib/notifications';
+import {
+  dispatchBrowserNotification,
+  getPushNotificationStatus,
+  PushNotificationStatus,
+  requestPushPermission,
+} from './lib/notifications';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useTheme } from './hooks/useTheme';
 import {
@@ -373,16 +378,88 @@ export default function App() {
     currency: CurrencyCode;
   } | null>(null);
 
+  const [pushStatus, setPushStatus] = useState<PushNotificationStatus>(() =>
+    getPushNotificationStatus()
+  );
+
   const searchInputRef = useRef<HTMLInputElement>(null);
   const firedBudgetAlertRef = useRef<Set<string>>(new Set());
   const expenseBioResolverRef = useRef<((verified: boolean) => void) | null>(null);
   const fetchedDirectNameIdsRef = useRef<Set<string>>(new Set());
   const syncedOwnedGroupSigRef = useRef<Map<string, string>>(new Map());
   const syncedFriendCardSigRef = useRef<string>('');
+  const sessionStartMsRef = useRef<number>(Date.now());
+  const groupsNotifHydratedRef = useRef<boolean>(false);
+  const knownGroupsMapRef = useRef<
+    Map<string, { memberUids: string[]; name: string; kind: ExpenseGroup['kind'] }>
+  >(new Map());
+  const notifiedEventIdsRef = useRef<Set<string>>(new Set());
+  const activeViewRef = useRef<{ groupId: string | null; tab: string }>({
+    groupId: null,
+    tab: 'overview',
+  });
+  const profileNotifEnabledRef = useRef<boolean>(false);
+  const groupsRef = useRef<ExpenseGroup[]>([]);
+  const directOppositeNamesRef = useRef<Record<string, string>>({});
 
   useEffect(() => {
     setOverviewYearFilter('all');
   }, [activeGroupId]);
+
+  useEffect(() => {
+    activeViewRef.current = { groupId: activeGroupId, tab: activeTab };
+  }, [activeGroupId, activeTab]);
+
+  useEffect(() => {
+    profileNotifEnabledRef.current = Boolean(profile?.notificationsEnabled);
+    setPushStatus(getPushNotificationStatus());
+  }, [profile?.notificationsEnabled]);
+
+  useEffect(() => {
+    groupsRef.current = groups;
+  }, [groups]);
+
+  useEffect(() => {
+    directOppositeNamesRef.current = directOppositeNames;
+  }, [directOppositeNames]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncPermission = () => setPushStatus(getPushNotificationStatus());
+    window.addEventListener('focus', syncPermission);
+    document.addEventListener('visibilitychange', syncPermission);
+    return () => {
+      window.removeEventListener('focus', syncPermission);
+      document.removeEventListener('visibilitychange', syncPermission);
+    };
+  }, []);
+
+  // Handle Service Worker notification click deep-linking to group & tab
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const payload = event.data as
+        | { type?: string; groupId?: string | null; tab?: string | null }
+        | undefined;
+      if (!payload || payload.type !== 'PAYSPLITR_NOTIFICATION_CLICK') return;
+      if (payload.groupId && groupsRef.current.some((g) => g.id === payload.groupId)) {
+        setActiveGroupId(payload.groupId);
+      }
+      if (
+        payload.tab === 'overview' ||
+        payload.tab === 'expenses' ||
+        payload.tab === 'analytics' ||
+        payload.tab === 'chat' ||
+        payload.tab === 'members'
+      ) {
+        setActiveTab(payload.tab);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    };
+  }, []);
 
   const clearPendingInviteState = useCallback(() => {
     clearPendingInvite();
@@ -651,8 +728,64 @@ export default function App() {
     return () => unsub();
   }, [bootstrapVerifiedUserProfile]);
 
-  // Real-time groups listener
+  const emitLiveActivityNotification = useCallback(
+    async (params: {
+      eventKey: string;
+      groupId: string;
+      tab: 'overview' | 'expenses' | 'analytics' | 'chat' | 'members';
+      alertType: 'new_expense' | 'friend_joined' | 'new_message';
+      title: string;
+      message: string;
+      toastText?: string;
+    }) => {
+      if (!firebaseUser) return;
+      if (notifiedEventIdsRef.current.has(params.eventKey)) return;
+      notifiedEventIdsRef.current.add(params.eventKey);
+
+      const safeTitle = params.title.trim().slice(0, 140) || 'PaySplitr Update';
+      const safeMessage = params.message.trim().slice(0, 400) || 'New activity in your ledger.';
+
+      const isWatchingSameView =
+        typeof document !== 'undefined' &&
+        !document.hidden &&
+        activeViewRef.current.groupId === params.groupId &&
+        activeViewRef.current.tab === params.tab;
+
+      const alertId = makeId('alrt');
+      setDoc(doc(db, 'users', firebaseUser.uid, 'alerts', alertId), {
+        id: alertId,
+        userId: firebaseUser.uid,
+        groupId: params.groupId,
+        alertType: params.alertType,
+        title: safeTitle,
+        message: safeMessage,
+        read: isWatchingSameView,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {
+        // Ignore offline/transient alert write failures
+      });
+
+      if (profileNotifEnabledRef.current && (!isWatchingSameView || params.alertType !== 'new_message')) {
+        void dispatchBrowserNotification(safeTitle, safeMessage, {
+          tag: params.eventKey,
+          groupId: params.groupId,
+          tab: params.tab,
+        });
+      }
+
+      if (!isWatchingSameView && typeof document !== 'undefined' && !document.hidden) {
+        showToast(params.toastText || `${safeTitle}: ${safeMessage}`);
+      }
+    },
+    [firebaseUser, showToast]
+  );
+
+  // Real-time groups listener (also detects friends & group members joining)
   useEffect(() => {
+    groupsNotifHydratedRef.current = false;
+    knownGroupsMapRef.current.clear();
+
     if (!firebaseUser || !firebaseUser.emailVerified || !profile) return;
     const q = query(
       collection(db, 'groups'),
@@ -671,11 +804,260 @@ export default function App() {
           const firstActive = list.find((g) => !g.archived);
           return firstActive?.id ?? list[0]?.id ?? null;
         });
+
+        if (!groupsNotifHydratedRef.current) {
+          list.forEach((grp) => {
+            knownGroupsMapRef.current.set(grp.id, {
+              memberUids: [...(grp.memberUids || [])],
+              name: grp.name,
+              kind: grp.kind,
+            });
+          });
+          groupsNotifHydratedRef.current = true;
+          return;
+        }
+
+        if (!snapshot.metadata.hasPendingWrites) {
+          for (const grp of list) {
+            const prev = knownGroupsMapRef.current.get(grp.id);
+            if (!prev) {
+              if (grp.ownerId !== firebaseUser.uid) {
+                if (grp.kind === 'direct') {
+                  const friendName = grp.ownerDisplayName || grp.name || 'A friend';
+                  void emitLiveActivityNotification({
+                    eventKey: `friend_connected:${grp.id}`,
+                    groupId: grp.id,
+                    tab: 'overview',
+                    alertType: 'friend_joined',
+                    title: 'New Friend Joined',
+                    message: `${friendName} added you to Friends on PaySplitr.`,
+                    toastText: `${friendName} joined your Friends list`,
+                  });
+                } else {
+                  void emitLiveActivityNotification({
+                    eventKey: `group_added:${grp.id}`,
+                    groupId: grp.id,
+                    tab: 'members',
+                    alertType: 'friend_joined',
+                    title: `Joined ${grp.name}`,
+                    message: `You are now a member of ${grp.name}.`,
+                  });
+                }
+              }
+            } else {
+              const newlyAddedUids = (grp.memberUids || []).filter(
+                (u) => !prev.memberUids.includes(u) && u !== firebaseUser.uid
+              );
+              for (const joinedUid of newlyAddedUids) {
+                const eventKey = `member_joined:${grp.id}:${joinedUid}`;
+                if (notifiedEventIdsRef.current.has(eventKey)) continue;
+                (async () => {
+                  let joinedName =
+                    grp.kind === 'direct' ? grp.peerDisplayName || grp.name : 'A new friend';
+                  try {
+                    const mSnap = await getDocs(
+                      query(
+                        collection(db, 'groups', grp.id, 'members'),
+                        where('groupMemberUids', 'array-contains', firebaseUser.uid)
+                      )
+                    );
+                    const match = mSnap.docs
+                      .map((d) => d.data() as GroupMember)
+                      .find((m) => m.uid === joinedUid);
+                    if (match?.displayName) {
+                      joinedName = match.displayName;
+                    }
+                  } catch {
+                    // Fallback to group display label
+                  }
+                  const grpLabel = grp.kind === 'direct' ? 'Friends' : grp.name;
+                  void emitLiveActivityNotification({
+                    eventKey,
+                    groupId: grp.id,
+                    tab: 'members',
+                    alertType: 'friend_joined',
+                    title: `Friend Joined ${grpLabel}`,
+                    message: `${joinedName} joined ${grp.kind === 'direct' ? 'your Friends ledger' : grp.name}.`,
+                    toastText: `${joinedName} joined ${grpLabel}`,
+                  });
+                })();
+              }
+            }
+          }
+        }
+
+        const nextKnown = new Map<
+          string,
+          { memberUids: string[]; name: string; kind: ExpenseGroup['kind'] }
+        >();
+        list.forEach((grp) => {
+          nextKnown.set(grp.id, {
+            memberUids: [...(grp.memberUids || [])],
+            name: grp.name,
+            kind: grp.kind,
+          });
+        });
+        knownGroupsMapRef.current = nextKnown;
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'groups')
     );
     return () => unsub();
-  }, [firebaseUser, profile]);
+  }, [firebaseUser, profile, emitLiveActivityNotification]);
+
+  const watchedNotificationGroupIdsKey = useMemo(
+    () =>
+      groups
+        .filter((g) => !g.archived)
+        .slice(0, 15)
+        .map((g) => g.id)
+        .sort()
+        .join(','),
+    [groups]
+  );
+
+  // Real-time cross-group push notification listeners for new expenses & chat messages
+  useEffect(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified || !watchedNotificationGroupIdsKey) return;
+    const groupIds = watchedNotificationGroupIdsKey.split(',').filter(Boolean);
+    const unsubs: Array<() => void> = [];
+
+    const resolveGroupLabel = (gid: string): string => {
+      const grp = groupsRef.current.find((g) => g.id === gid);
+      if (!grp) return 'PaySplitr';
+      if (grp.kind === 'direct') {
+        const opp = directOppositeNamesRef.current[gid];
+        if (opp) return opp;
+        return grp.ownerId === firebaseUser.uid
+          ? grp.peerDisplayName || grp.name
+          : grp.ownerDisplayName || grp.name;
+      }
+      return grp.name;
+    };
+
+    for (const gid of groupIds) {
+      // Watch newly added expenses in this group
+      let expInitialized = false;
+      const seenExpIds = new Set<string>();
+      const expQ = query(
+        collection(db, 'groups', gid, 'expenses'),
+        where('groupMemberUids', 'array-contains', firebaseUser.uid)
+      );
+      unsubs.push(
+        onSnapshot(
+          expQ,
+          (snap) => {
+            if (!expInitialized) {
+              snap.docs.forEach((d) => seenExpIds.add(d.id));
+              expInitialized = true;
+              return;
+            }
+            for (const change of snap.docChanges()) {
+              if (change.type !== 'added') continue;
+              if (change.doc.metadata.hasPendingWrites) continue;
+              if (seenExpIds.has(change.doc.id)) continue;
+              seenExpIds.add(change.doc.id);
+
+              const exp = change.doc.data() as GroupExpense;
+              if (exp.createdBy === firebaseUser.uid) continue;
+
+              const createdObj = exp.createdAt as { toMillis?: () => number } | undefined;
+              if (
+                createdObj &&
+                typeof createdObj.toMillis === 'function' &&
+                createdObj.toMillis() < sessionStartMsRef.current - 15000
+              ) {
+                continue;
+              }
+
+              (async () => {
+                let expenseTitle = exp.title || exp.fallbackTitle || 'New expense';
+                if (!exp.title && exp.encryptedPayload && exp.encryptedIv) {
+                  try {
+                    const keyB64 = await getGroupKeyLocally(gid);
+                    if (keyB64) {
+                      const imported = await importGroupKeyFromBase64(keyB64);
+                      const plain = await decryptPayload<EncryptedExpenseData>(
+                        imported.key,
+                        exp.encryptedPayload,
+                        exp.encryptedIv
+                      );
+                      if (plain?.title) expenseTitle = plain.title;
+                    }
+                  } catch {
+                    // Fallback to fallbackTitle
+                  }
+                }
+                const groupLabel = resolveGroupLabel(gid);
+                const formatted = formatMoney(exp.amount, exp.currency);
+                void emitLiveActivityNotification({
+                  eventKey: `exp:${exp.id}`,
+                  groupId: gid,
+                  tab: 'expenses',
+                  alertType: 'new_expense',
+                  title: `New Expense · ${groupLabel}`,
+                  message: `${expenseTitle} (${formatted})`,
+                  toastText: `New expense in ${groupLabel}: ${expenseTitle} (${formatted})`,
+                });
+              })();
+            }
+          },
+          () => {
+            // Silently ignore transient listener errors on background groups
+          }
+        )
+      );
+
+      // Watch newly received chat messages in this group
+      let msgInitialized = false;
+      const seenMsgIds = new Set<string>();
+      const msgQ = query(
+        collection(db, 'groups', gid, 'messages'),
+        where('groupMemberUids', 'array-contains', firebaseUser.uid),
+        limit(250)
+      );
+      unsubs.push(
+        onSnapshot(
+          msgQ,
+          (snap) => {
+            if (!msgInitialized) {
+              snap.docs.forEach((d) => seenMsgIds.add(d.id));
+              msgInitialized = true;
+              return;
+            }
+            for (const change of snap.docChanges()) {
+              if (change.type !== 'added') continue;
+              if (change.doc.metadata.hasPendingWrites) continue;
+              if (seenMsgIds.has(change.doc.id)) continue;
+              seenMsgIds.add(change.doc.id);
+
+              const msg = change.doc.data() as GroupMessage;
+              if (msg.senderUid === firebaseUser.uid) continue;
+              if (msg.sentAtMs < sessionStartMsRef.current - 15000) continue;
+
+              const groupLabel = resolveGroupLabel(gid);
+              const preview = msg.text.length > 140 ? `${msg.text.slice(0, 137)}...` : msg.text;
+              void emitLiveActivityNotification({
+                eventKey: `msg:${msg.id}`,
+                groupId: gid,
+                tab: 'chat',
+                alertType: 'new_message',
+                title: `${msg.senderName} · ${groupLabel}`,
+                message: preview,
+                toastText: `${msg.senderName}: ${preview.slice(0, 60)}`,
+              });
+            }
+          },
+          () => {
+            // Silently ignore transient listener errors on background groups
+          }
+        )
+      );
+    }
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [firebaseUser, watchedNotificationGroupIdsKey, emitLiveActivityNotification]);
 
   // Real-time alerts listener
   useEffect(() => {
@@ -3166,6 +3548,63 @@ export default function App() {
     }
   };
 
+  const handleMarkAllAlertsRead = async () => {
+    if (!firebaseUser) return;
+    const unread = alerts.filter((a) => !a.read);
+    if (unread.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      unread.forEach((a) => {
+        batch.update(doc(db, 'users', firebaseUser.uid, 'alerts', a.id), {
+          read: true,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}/alerts`);
+    }
+  };
+
+  const handleEnablePushNotifications = async () => {
+    try {
+      const currentStatus = getPushNotificationStatus();
+      const perm = await requestPushPermission();
+      setPushStatus(getPushNotificationStatus());
+      await handleUpdateProfile({ notificationsEnabled: true });
+      if (perm === 'granted') {
+        await dispatchBrowserNotification(
+          'PaySplitr Push Alerts Active',
+          'You will be notified for new expenses, friends joining, and incoming chat messages.',
+          { tag: 'paysplitr-push-enabled' }
+        );
+        showToast('Push notifications enabled');
+      } else if (currentStatus === 'ios-needs-install') {
+        showToast('Add PaySplitr to Home Screen to enable iOS push alerts');
+      } else {
+        showToast('Allow notifications in browser/device settings for push banners');
+      }
+    } catch {
+      showToast('Could not enable push notifications');
+    }
+  };
+
+  const handleSelectAlert = (alert: UserAlert) => {
+    if (alert.groupId && groups.some((g) => g.id === alert.groupId)) {
+      setActiveGroupId(alert.groupId);
+    }
+    if (alert.alertType === 'new_expense') {
+      setActiveTab('expenses');
+    } else if (alert.alertType === 'new_message') {
+      setActiveTab('chat');
+    } else if (alert.alertType === 'friend_joined') {
+      setActiveTab('members');
+    } else {
+      setActiveTab('overview');
+    }
+    setShowAlertsDrawer(false);
+  };
+
   const handleSendDebtReminder = async () => {
     if (!firebaseUser || !activeGroup) return;
     const firstDebt = simplifiedDebts[0];
@@ -3192,7 +3631,11 @@ export default function App() {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      const pushed = await dispatchBrowserNotification(title, message);
+      const pushed = await dispatchBrowserNotification(title, message, {
+        tag: `debt-reminder-${activeGroup.id}`,
+        groupId: activeGroup.id,
+        tab: 'overview',
+      });
       showToast(pushed ? 'Push notification sent' : 'Added reminder to Alerts Drawer');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `users/${firebaseUser.uid}/alerts/${alertId}`);
@@ -3650,7 +4093,7 @@ export default function App() {
   );
 
   return (
-    <div className="h-dvh overflow-hidden print:h-auto print:overflow-visible flex flex-col bg-slate-50 dark:bg-[#090D16] text-slate-900 dark:text-slate-100">
+    <div className="h-dvh w-full max-w-full overflow-hidden print:h-auto print:overflow-visible flex flex-col bg-slate-50 dark:bg-[#090D16] text-slate-900 dark:text-slate-100">
       {/* Desktop Top Bar (Always Visible, Strict 3-Zone Contract) */}
       <header className="hidden lg:flex items-center justify-between gap-8 px-6 h-16 shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md z-30 no-print">
         <a
@@ -3811,7 +4254,7 @@ export default function App() {
         </aside>
 
         {/* Main Workspace Canvas (seamless mouse-wheel & finger-swipe scroll, hidden scrollbar) */}
-        <main className="flex-1 min-w-0 min-h-0 seamless-scroll print:overflow-visible p-4 sm:p-6 lg:p-8 pb-6 lg:pb-8 space-y-5">
+        <main className="flex-1 min-w-0 min-h-0 overflow-x-hidden seamless-scroll print:overflow-visible p-4 sm:p-6 lg:p-8 pb-6 lg:pb-8 space-y-5">
           {/* Chosen Trip / Group Banner Header on Main Screen */}
           <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800 no-print">
             <div className="min-w-0">
@@ -4590,11 +5033,11 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Thumb-Zone Navigation (< 1024px, Only on Group / Trip / Non-Group Pages) */}
+      {/* Mobile Bottom Thumb-Zone Navigation (< 1024px, Only on Group / Trip / Friends Pages) */}
       {isGroupWorkspacePage && activeGroup && (
         <nav
           aria-label="Mobile bottom navigation"
-          className="lg:hidden shrink-0 z-40 h-14 pb-safe bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center no-print"
+          className="lg:hidden shrink-0 z-40 pt-2.5 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] px-1 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center no-print"
         >
           {primaryNavItems.map(({ id, label, Icon }) => {
             const isActive = activeTab === id;
@@ -4604,14 +5047,14 @@ export default function App() {
                 type="button"
                 data-tour={`tab-${id}`}
                 onClick={() => setActiveTab(id)}
-                className={`h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+                className={`py-1 min-h-[44px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
                   isActive
                     ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                <Icon className="w-5 h-5" />
-                <span className="text-[10px] tracking-tight">{label}</span>
+                <Icon className="w-5 h-5 shrink-0" />
+                <span className="text-[10px] leading-none tracking-tight">{label}</span>
               </button>
             );
           })}
@@ -4900,7 +5343,12 @@ export default function App() {
         open={showAlertsDrawer}
         onClose={() => setShowAlertsDrawer(false)}
         alerts={alerts}
+        notificationsEnabled={Boolean(profile?.notificationsEnabled)}
+        pushStatus={pushStatus}
+        onEnablePushNotifications={handleEnablePushNotifications}
         onMarkRead={handleMarkAlertRead}
+        onMarkAllRead={handleMarkAllAlertsRead}
+        onSelectAlert={handleSelectAlert}
         onSendDebtReminder={handleSendDebtReminder}
       />
 
