@@ -14,6 +14,8 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
+          'FrontierForge_D.svg',
+          'FrontierForge_L.svg',
           'paysplitr-dark.svg',
           'paysplitr-light.svg',
           'stormlabs-dark.png',

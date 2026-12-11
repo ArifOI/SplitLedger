@@ -24,9 +24,18 @@ const MAX_PHONE_OTP_ENTRIES = 5000;
 const E164_PHONE_RE = /^\+[1-9][0-9]{7,14}$/;
 const SIX_DIGIT_OTP_RE = /^\d{6}$/;
 const EMAIL_VERIFY_COOLDOWN_MS = 30 * 1000;
+const PASSWORD_RESET_COOLDOWN_MS = 30 * 1000;
+const PASSWORD_RESET_WINDOW_MS = 15 * 60 * 1000;
+const PASSWORD_RESET_MAX_PER_EMAIL = 5;
+const PASSWORD_RESET_MAX_PER_IP = 10;
+const MAX_PASSWORD_RESET_RATE_ENTRIES = 5000;
+const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const SAFE_BASE_PATH_RE = /^\/(?:[A-Za-z0-9._-]+\/)*$/;
 const DEFAULT_SERVICE_EMAIL = 'stormlabslink@gmail.com';
 const PAYSPLITR_D_LOGO_CID = 'paysplitr-d-logo@paysplitr.stormlabs';
 const PAYSPLITR_D_LOGO_PATH = path.resolve(process.cwd(), 'public', 'paysplitr-dark.svg');
+const FRONTIERFORGE_D_LOGO_CID = 'frontierforge-d-logo@paysplitr.stormlabs';
+const FRONTIERFORGE_D_LOGO_PATH = path.resolve(process.cwd(), 'public', 'FrontierForge_D.svg');
 const STORMLABS_DARK_LOGO_CID = 'stormlabs-dark-logo@paysplitr.stormlabs';
 const STORMLABS_DARK_LOGO_PATH = path.resolve(process.cwd(), 'public', 'stormlabs-dark.png');
 const JWKS_URL =
@@ -58,24 +67,29 @@ function loadBrandDarkLogoInner(): string {
   }
 }
 
-function renderPaySplitrEmailHeaderPng(): Buffer | null {
+function renderEmailLogoPng(svgPath: string, heightPx: number, label: string): Buffer | null {
   try {
-    if (!fs.existsSync(PAYSPLITR_D_LOGO_PATH)) return null;
+    if (!fs.existsSync(svgPath)) return null;
     const svg = fs
-      .readFileSync(PAYSPLITR_D_LOGO_PATH, 'utf8')
+      .readFileSync(svgPath, 'utf8')
       .replace(/\s+affinity:[a-zA-Z0-9_-]+="[^"]*"/g, '');
     const resvg = new Resvg(svg, {
-      fitTo: { mode: 'height', value: 64 },
+      fitTo: { mode: 'height', value: heightPx },
     });
     return resvg.render().asPng();
   } catch (err) {
-    console.error('Unable to render PaySplitr D email header logo:', err);
+    console.error(`Unable to render ${label} email header logo:`, err);
     return null;
   }
 }
 
 const BRAND_DARK_LOGO_INNER = loadBrandDarkLogoInner();
-const PAYSPLITR_EMAIL_HEADER_PNG = renderPaySplitrEmailHeaderPng();
+const PAYSPLITR_EMAIL_HEADER_PNG = renderEmailLogoPng(PAYSPLITR_D_LOGO_PATH, 64, 'PaySplitr D');
+const FRONTIERFORGE_EMAIL_HEADER_PNG = renderEmailLogoPng(
+  FRONTIERFORGE_D_LOGO_PATH,
+  76,
+  'FrontierForge D'
+);
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -324,6 +338,8 @@ const challengeStore = new Map<string, ChallengeRecord>();
 const phoneChangeOtpStore = new Map<string, PhoneChangeOtpRecord>();
 const phoneOtpRateStore = new Map<string, PhoneOtpRateRecord>();
 const emailVerifyRateStore = new Map<string, number>();
+const passwordResetEmailRateStore = new Map<string, PhoneOtpRateRecord>();
+const passwordResetIpRateStore = new Map<string, { windowStart: number; count: number }>();
 const phoneLookupRateStore = new Map<string, { windowStart: number; count: number }>();
 
 function hashOtpCode(otp: string, saltHex: string): string {
@@ -340,6 +356,14 @@ function getBrandedEmailAttachments(): SendMailOptions['attachments'] {
       cid: PAYSPLITR_D_LOGO_CID,
     });
   }
+  if (FRONTIERFORGE_EMAIL_HEADER_PNG) {
+    attachments.push({
+      filename: 'FrontierForge D.png',
+      content: FRONTIERFORGE_EMAIL_HEADER_PNG,
+      contentType: 'image/png',
+      cid: FRONTIERFORGE_D_LOGO_CID,
+    });
+  }
   if (fs.existsSync(STORMLABS_DARK_LOGO_PATH)) {
     attachments.push({
       filename: 'StormLabs Dark.png',
@@ -351,13 +375,21 @@ function getBrandedEmailAttachments(): SendMailOptions['attachments'] {
 }
 
 function buildPaySplitrEmailHeaderHtml(): string {
+  const leftLogo = PAYSPLITR_EMAIL_HEADER_PNG
+    ? `<img src="cid:${PAYSPLITR_D_LOGO_CID}" alt="PaySplitr" style="height: 28px; width: auto; display: block;" />`
+    : `<span style="font-size: 20px; font-weight: 800; color: #047857;">PaySplitr</span>`;
+  const rightLogo = FRONTIERFORGE_EMAIL_HEADER_PNG
+    ? `<img src="cid:${FRONTIERFORGE_D_LOGO_CID}" alt="FrontierForge" style="height: 36px; width: auto; display: block; margin-left: auto;" />`
+    : `<span style="font-size: 16px; font-weight: 700; color: #0f172a;">FrontierForge</span>`;
+
   return `
     <div style="margin: 0 0 20px; padding-bottom: 16px; border-bottom: 1px solid #e2e8f0;">
-      ${
-        PAYSPLITR_EMAIL_HEADER_PNG
-          ? `<img src="cid:${PAYSPLITR_D_LOGO_CID}" alt="PaySplitr" style="height: 30px; width: auto; display: block;" />`
-          : `<p style="margin: 0; font-size: 20px; font-weight: 800; color: #047857;">PaySplitr</p>`
-      }
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse;">
+        <tr>
+          <td align="left" valign="middle" style="padding: 0;">${leftLogo}</td>
+          <td align="right" valign="middle" style="padding: 0;">${rightLogo}</td>
+        </tr>
+      </table>
     </div>
   `;
 }
@@ -372,7 +404,7 @@ function buildStormLabsEmailSignatureHtml(): string {
           : `<p style="margin: 0 0 4px; font-size: 13px; font-weight: 700; color: #0f172a;">StormLabs</p>`
       }
       <p style="margin: 0; font-size: 11px; color: #64748b;">
-        PaySplitr by StormLabs
+        FrontierForge by StormLabs
       </p>
     </div>
   `;
@@ -388,7 +420,7 @@ function createSmtpTransporter(): {
   const smtpHost = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
   const smtpPort = Number(process.env.SMTP_PORT) || 465;
   const smtpFrom = (
-    process.env.SMTP_FROM || `PaySplitr by StormLabs <${smtpUser}>`
+    process.env.SMTP_FROM || `PaySplitr by Frontier Forge <${smtpUser}>`
   ).trim();
 
   if (!smtpUser || !smtpPass) {
@@ -501,16 +533,16 @@ async function sendAccountVerificationLinkEmail(
       from: smtp.smtpFrom,
       replyTo: smtp.smtpUser,
       to: recipientEmail,
-      subject: 'Verify your email for PaySplitr',
+      subject: 'Verify your FrontierForge Email',
       text: [
         `Hi ${(displayName || '').trim() || 'there'},`,
         '',
-        'Verify your email address to activate your PaySplitr account:',
+        'Verify your email address to activate your FrontierForge account for PaySplitr:',
         verificationLink,
         '',
-        'If you did not create a PaySplitr account, you can safely ignore this email.',
+        'If you did not create a FrontierForge account, you can safely ignore this email.',
         '',
-        'PaySplitr by StormLabs',
+        'FrontierForge by StormLabs',
       ].join('\n'),
       html: `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 500px; margin: 0 auto; padding: 24px; background: #ffffff; color: #0f172a;">
@@ -545,6 +577,218 @@ async function sendAccountVerificationLinkEmail(
       status: 502,
       error: 'Unable to send the verification email right now.',
     };
+  }
+}
+
+function resolveTrustedAppBaseUrl(req: Request, allowedCorsOrigins: Set<string>): string {
+  const publicOrigin = resolvePublicOrigin(req);
+  const trustedOrigins = new Set<string>([publicOrigin]);
+
+  const rawHost =
+    (typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim()
+      : '') ||
+    (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
+  if (rawHost && HOST_HEADER_RE.test(rawHost)) {
+    trustedOrigins.add(`https://${rawHost}`);
+    const hostWithoutPort = rawHost.replace(/:\d+$/, '').toLowerCase();
+    if (hostWithoutPort === 'localhost' || hostWithoutPort === '127.0.0.1') {
+      trustedOrigins.add(`http://${rawHost}`);
+    }
+  }
+  for (const origin of allowedCorsOrigins) {
+    trustedOrigins.add(origin);
+  }
+
+  const candidateRaw =
+    typeof req.body?.appBaseUrl === 'string' ? req.body.appBaseUrl.trim().slice(0, 256) : '';
+  if (candidateRaw) {
+    try {
+      const parsed = new URL(candidateRaw);
+      const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+      const schemeOk = parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLocal);
+      if (schemeOk && trustedOrigins.has(parsed.origin)) {
+        const normalizedPath = parsed.pathname.endsWith('/')
+          ? parsed.pathname
+          : `${parsed.pathname.replace(/\/[^/]*\.[a-z0-9]+$/i, '')}/`;
+        const safePath = SAFE_BASE_PATH_RE.test(normalizedPath) ? normalizedPath : '/';
+        return `${parsed.origin}${safePath}`;
+      }
+    } catch {
+      // Ignore invalid client URL and fall back to server origin
+    }
+  }
+
+  if (process.env.APP_URL) {
+    try {
+      const parsed = new URL(process.env.APP_URL);
+      const normalizedPath = parsed.pathname.endsWith('/')
+        ? parsed.pathname
+        : `${parsed.pathname}/`;
+      const safePath = SAFE_BASE_PATH_RE.test(normalizedPath) ? normalizedPath : '/';
+      return `${parsed.origin}${safePath}`;
+    } catch {
+      // Fall back to publicOrigin
+    }
+  }
+
+  return `${publicOrigin}/`;
+}
+
+async function generateFirebasePasswordResetLink(
+  email: string,
+  appBaseUrl: string
+): Promise<
+  | { status: 'ok'; resetLink: string }
+  | { status: 'not_found' }
+  | { status: 'error' }
+> {
+  try {
+    const adminApp = getFirebaseAdminApp();
+    const credential = adminApp.options.credential || getFirebaseCredential();
+    const { access_token: accessToken } = await credential.getAccessToken();
+    if (!accessToken) return { status: 'error' };
+
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/accounts:sendOobCode`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+          'x-goog-user-project': FIREBASE_PROJECT_ID,
+        },
+        body: JSON.stringify({
+          requestType: 'PASSWORD_RESET',
+          email,
+          returnOobLink: true,
+          continueUrl: appBaseUrl,
+        }),
+      }
+    );
+
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => '');
+      if (errBody.includes('EMAIL_NOT_FOUND')) {
+        return { status: 'not_found' };
+      }
+      console.error('Unable to generate Firebase password reset link:', resp.status, errBody);
+      return { status: 'error' };
+    }
+
+    const data = (await resp.json()) as { oobLink?: string };
+    if (typeof data.oobLink !== 'string' || !data.oobLink.startsWith('https://')) {
+      return { status: 'error' };
+    }
+
+    try {
+      const parsedOob = new URL(data.oobLink);
+      const oobCode = parsedOob.searchParams.get('oobCode');
+      if (oobCode) {
+        const brandedUrl = new URL(appBaseUrl);
+        brandedUrl.search = '';
+        brandedUrl.hash = '';
+        brandedUrl.searchParams.set('mode', 'resetPassword');
+        brandedUrl.searchParams.set('oobCode', oobCode);
+        return { status: 'ok', resetLink: brandedUrl.toString() };
+      }
+    } catch {
+      // Fall back to raw oobLink if parsing fails
+    }
+
+    return { status: 'ok', resetLink: data.oobLink };
+  } catch (err) {
+    console.error('Unable to generate Firebase password reset link:', err);
+    return { status: 'error' };
+  }
+}
+
+async function sendPasswordResetLinkEmail(
+  recipientEmail: string,
+  resetLink: string
+): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  const smtp = createSmtpTransporter();
+  if (!smtp) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'SMTP credentials not configured.',
+    };
+  }
+
+  try {
+    const safeLink = escapeXmlHtml(resetLink);
+
+    await smtp.transporter.sendMail({
+      from: smtp.smtpFrom,
+      replyTo: smtp.smtpUser,
+      to: recipientEmail,
+      subject: 'Reset your FrontierForge Password',
+      text: [
+        'Hi there,',
+        '',
+        'We received a request to reset the password for your FrontierForge account.',
+        'Open the link below to choose a new password:',
+        resetLink,
+        '',
+        'If you did not request a password reset, you can safely ignore this email.',
+        '',
+        'FrontierForge by StormLabs',
+      ].join('\n'),
+      html: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 500px; margin: 0 auto; padding: 24px; background: #ffffff; color: #0f172a;">
+          ${buildPaySplitrEmailHeaderHtml()}
+          <h2 style="margin: 0 0 12px; font-size: 20px; color: #047857;">Reset your password</h2>
+          <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.6; color: #334155;">
+            We received a request to reset the password for your PaySplitr account. Click the button below to choose a new password.
+          </p>
+          <div style="margin: 22px 0;">
+            <a href="${safeLink}" style="display: inline-block; background: #047857; color: #ffffff; text-decoration: none; font-size: 14px; font-weight: 600; padding: 12px 22px; border-radius: 10px;">
+              Reset Password
+            </a>
+          </div>
+          <p style="margin: 0 0 10px; font-size: 12px; color: #64748b; line-height: 1.5; word-break: break-all;">
+            Or open this link in your browser:<br />
+            <a href="${safeLink}" style="color: #047857;">${safeLink}</a>
+          </p>
+          <p style="margin: 0; font-size: 12px; color: #64748b;">
+            If you did not request a password reset, you can safely ignore this email. Your password will remain unchanged.
+          </p>
+          ${buildStormLabsEmailSignatureHtml()}
+        </div>
+      `,
+      attachments: getBrandedEmailAttachments(),
+    });
+
+    return { ok: true };
+  } catch (err) {
+    console.error('Failed to send password reset email:', err);
+    return {
+      ok: false,
+      status: 502,
+      error: 'Unable to send the password reset email right now.',
+    };
+  }
+}
+
+function cleanupExpiredPasswordResetRates(now: number): void {
+  for (const [key, rec] of passwordResetEmailRateStore.entries()) {
+    if (now - rec.windowStart > PASSWORD_RESET_WINDOW_MS) {
+      passwordResetEmailRateStore.delete(key);
+    }
+  }
+  if (passwordResetEmailRateStore.size > MAX_PASSWORD_RESET_RATE_ENTRIES) {
+    const oldest = passwordResetEmailRateStore.keys().next().value;
+    if (oldest) passwordResetEmailRateStore.delete(oldest);
+  }
+  for (const [ip, rec] of passwordResetIpRateStore.entries()) {
+    if (now - rec.windowStart > PASSWORD_RESET_WINDOW_MS) {
+      passwordResetIpRateStore.delete(ip);
+    }
+  }
+  if (passwordResetIpRateStore.size > MAX_PASSWORD_RESET_RATE_ENTRIES) {
+    const oldest = passwordResetIpRateStore.keys().next().value;
+    if (oldest) passwordResetIpRateStore.delete(oldest);
   }
 }
 
@@ -595,7 +839,7 @@ async function sendPhoneChangeOtpEmail(
         `You requested to change your linked phone number to ${newPhoneNumber}.`,
         'This code expires in 5 minutes. If you did not request this change, you can safely ignore this email.',
         '',
-        'PaySplitr by StormLabs',
+        'FrontierForge by StormLabs',
       ].join('\n'),
       html: `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; background: #ffffff; color: #0f172a;">
@@ -1414,6 +1658,93 @@ async function startServer(): Promise<void> {
       res.json({ sent: true, branded: true });
     }
   );
+
+  // Branded password reset email delivered from our service email, pointing to PaySplitr's in-app reset page
+  app.post('/api/auth/password-reset/send', async (req: Request, res: Response) => {
+    const rawEmail =
+      typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!rawEmail || rawEmail.length > 254 || !SIMPLE_EMAIL_RE.test(rawEmail)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    const now = Date.now();
+    cleanupExpiredPasswordResetRates(now);
+
+    const clientIp = req.ip || 'unknown';
+    const ipRate = passwordResetIpRateStore.get(clientIp);
+    if (ipRate && now - ipRate.windowStart < PASSWORD_RESET_WINDOW_MS) {
+      if (ipRate.count >= PASSWORD_RESET_MAX_PER_IP) {
+        res.status(429).json({
+          error: 'Too many password reset requests. Please wait a few minutes and try again.',
+        });
+        return;
+      }
+    }
+
+    const emailRate = passwordResetEmailRateStore.get(rawEmail);
+    if (emailRate) {
+      if (now - emailRate.lastSentAt < PASSWORD_RESET_COOLDOWN_MS) {
+        const waitSec = Math.ceil((PASSWORD_RESET_COOLDOWN_MS - (now - emailRate.lastSentAt)) / 1000);
+        res.status(429).json({
+          error: `Please wait ${waitSec}s before requesting another password reset email.`,
+        });
+        return;
+      }
+      if (
+        now - emailRate.windowStart < PASSWORD_RESET_WINDOW_MS &&
+        emailRate.count >= PASSWORD_RESET_MAX_PER_EMAIL
+      ) {
+        res.status(429).json({
+          error: 'Too many password reset requests for this email. Please wait a few minutes.',
+        });
+        return;
+      }
+    }
+
+    if (!createSmtpTransporter()) {
+      res.json({ sent: false, fallbackToFirebaseClient: true });
+      return;
+    }
+
+    const appBaseUrl = resolveTrustedAppBaseUrl(req, allowedCorsOrigins);
+    const linkResult = await generateFirebasePasswordResetLink(rawEmail, appBaseUrl);
+
+    if (linkResult.status === 'error') {
+      res.json({ sent: false, fallbackToFirebaseClient: true });
+      return;
+    }
+
+    const recordRate = () => {
+      const ipWithin = ipRate && now - ipRate.windowStart < PASSWORD_RESET_WINDOW_MS;
+      passwordResetIpRateStore.set(clientIp, {
+        windowStart: ipWithin ? ipRate.windowStart : now,
+        count: ipWithin ? ipRate.count + 1 : 1,
+      });
+      const emailWithin = emailRate && now - emailRate.windowStart < PASSWORD_RESET_WINDOW_MS;
+      passwordResetEmailRateStore.set(rawEmail, {
+        lastSentAt: now,
+        windowStart: emailWithin ? emailRate.windowStart : now,
+        count: emailWithin ? emailRate.count + 1 : 1,
+      });
+    };
+
+    if (linkResult.status === 'not_found') {
+      // Return uniform success to prevent email enumeration
+      recordRate();
+      res.json({ sent: true, branded: true });
+      return;
+    }
+
+    const sendResult = await sendPasswordResetLinkEmail(rawEmail, linkResult.resetLink);
+    if (!sendResult.ok) {
+      res.json({ sent: false, fallbackToFirebaseClient: true });
+      return;
+    }
+
+    recordRate();
+    res.json({ sent: true, branded: true });
+  });
 
   // Rate-limited phone-hash lookup so phoneRegistry does not need unauthenticated client reads
   app.post('/api/auth/phone-lookup', async (req: Request, res: Response) => {

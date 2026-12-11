@@ -24,7 +24,7 @@ import {
   normalizePhoneE164,
 } from '../lib/phone';
 import { PWAInstallButton } from './PWAInstallButton';
-import { BrandLogo } from './BrandLogo';
+import { BrandLogo, FrontierForgeLogo, StormLabsLogo } from './BrandLogo';
 
 export type LoginIdentifierPayload =
   | { type: 'phone'; phoneNumber: string }
@@ -236,7 +236,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           const dest = res.maskedEmail ? ` to ${res.maskedEmail}` : '';
           setLocalSuccess(
             res.message ||
-              `Password reset email sent${dest}. Check your inbox and spam folder to set a new password.`
+              `Password reset email sent${dest}. Check your inbox or Spam folder and search for "PaySplitr" to set a new password.`
           );
         } else {
           setLocalError(res.message || 'Unable to send password reset email.');
@@ -306,15 +306,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         </div>
       </header>
 
-      <main className="flex-1 min-h-0 seamless-scroll px-4 py-8 sm:py-12">
-        <div className="min-h-full w-full flex items-center justify-center">
-          <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
+      <main className="flex-1 min-h-0 seamless-scroll px-4 pt-8 pb-6 sm:pt-12 sm:pb-8">
+        <div className="min-h-full w-full flex flex-col items-center justify-between gap-8">
+          <div className="w-full max-w-4xl flex-1 flex items-center">
+            <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
             <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
               <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                    Progressive Web App
-                  </p>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-col items-start gap-1">
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      PaySplitr by
+                    </span>
+                    <FrontierForgeLogo className="h-10 sm:h-11" />
+                  </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <PWAInstallButton variant="header" />
                     <button
@@ -540,7 +544,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                         : viewMode === 'reset'
                         ? 'Reset password via email'
                         : viewMode === 'signup'
-                        ? 'Create your PaySplitr account'
+                        ? 'Create your FrontierForge account'
                         : 'Sign in to PaySplitr'}
                     </h2>
                     {viewMode === 'reset' && (
@@ -871,7 +875,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <PWAInstallButton />
               </div>
             </div>
+            </div>
           </div>
+
+          <footer className="w-full max-w-4xl pt-4 border-t border-slate-200/70 dark:border-slate-800/70 flex items-center justify-center">
+            <StormLabsLogo className="h-5" />
+          </footer>
         </div>
       </main>
     </div>

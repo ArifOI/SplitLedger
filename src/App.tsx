@@ -121,6 +121,7 @@ import {
   LoginIdentifierPayload,
   PasswordResetOutcome,
 } from './components/AuthGate';
+import { ResetPasswordPage } from './components/ResetPasswordPage';
 import { AlertsDrawer } from './components/AlertsDrawer';
 import { ChatView } from './components/ChatView';
 import { DebtDistributionChart, MonthlySpendingChart } from './components/Charts';
@@ -135,7 +136,7 @@ import {
   maskEmailAddress,
 } from './lib/phone';
 import type { OnboardingResult, PhoneAvailabilityResult } from './components/AccountSetupWizard';
-import { BrandLogo } from './components/BrandLogo';
+import { BrandLogo, FrontierForgeLogo } from './components/BrandLogo';
 
 const AddExpenseSheet = lazy(() =>
   import('./components/AddExpenseSheet').then((m) => ({ default: m.AddExpenseSheet }))
@@ -283,6 +284,19 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [pendingPasswordResetCode, setPendingPasswordResetCode] = useState<string | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const mode = params.get('mode');
+      const oobCode = (params.get('oobCode') || '').trim();
+      if (mode === 'resetPassword' && oobCode.length > 0 && oobCode.length <= 512) {
+        return oobCode;
+      }
+    } catch {
+      // Ignore malformed URL query
+    }
+    return null;
+  });
 
   const { theme, setTheme } = useTheme();
   const isOnline = useOnlineStatus();
@@ -1316,6 +1330,40 @@ export default function App() {
     await sendEmailVerification(user);
   };
 
+  const sendBrandedOrFirebasePasswordResetEmail = useCallback(async (email: string): Promise<void> => {
+    const cleanEmail = email.trim().toLowerCase();
+    try {
+      const appBaseUrl = `${window.location.origin}${window.location.pathname}`;
+      const resp = await fetch(buildApiUrl('/api/auth/password-reset/send'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email: cleanEmail, appBaseUrl }),
+      });
+      if (resp.status === 429 || resp.status === 400) {
+        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(
+          errData.error || 'Please wait before requesting another password reset email.'
+        );
+      }
+      const data = (await resp.json().catch(() => ({}))) as { sent?: boolean };
+      if (resp.ok && data.sent) {
+        return;
+      }
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        (err.message.includes('Please wait') ||
+          err.message.includes('Too many') ||
+          err.message.includes('valid email'))
+      ) {
+        throw err;
+      }
+    }
+    await sendPasswordResetEmail(auth, cleanEmail);
+  }, []);
+
   const handleGoogleSignIn = async () => {
     setAuthError(null);
     try {
@@ -1487,7 +1535,7 @@ export default function App() {
         };
       }
       try {
-        await sendPasswordResetEmail(auth, discovered.email);
+        await sendBrandedOrFirebasePasswordResetEmail(discovered.email);
         return {
           ok: true,
           maskedEmail: discovered.entry.maskedEmail,
@@ -1502,7 +1550,7 @@ export default function App() {
 
     const cleanEmail = identifier.email.trim().toLowerCase();
     try {
-      await sendPasswordResetEmail(auth, cleanEmail);
+      await sendBrandedOrFirebasePasswordResetEmail(cleanEmail);
       return {
         ok: true,
         maskedEmail: cleanEmail,
@@ -1734,11 +1782,11 @@ export default function App() {
       throw new Error('No email address is linked to this account.');
     }
     try {
-      await sendPasswordResetEmail(auth, emailToReset);
+      await sendBrandedOrFirebasePasswordResetEmail(emailToReset);
     } catch (err) {
       throw new Error(formatFirebaseAuthError(err));
     }
-  }, [firebaseUser?.email, profile?.email]);
+  }, [firebaseUser?.email, profile?.email, sendBrandedOrFirebasePasswordResetEmail]);
 
   const handleSwitchToExistingPhoneAccount = async (e164Phone: string, password: string) => {
     const outcome = await handleCredentialSignIn(
@@ -2712,6 +2760,33 @@ export default function App() {
     );
   }
 
+  if (pendingPasswordResetCode) {
+    return (
+      <ResetPasswordPage
+        oobCode={pendingPasswordResetCode}
+        isSignedIn={Boolean(firebaseUser && firebaseUser.emailVerified && profile)}
+        onDone={(completedEmail) => {
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('mode');
+            url.searchParams.delete('oobCode');
+            url.searchParams.delete('apiKey');
+            url.searchParams.delete('lang');
+            url.searchParams.delete('continueUrl');
+            const cleanUrl = `${url.pathname}${url.search}${url.hash}`;
+            window.history.replaceState({}, '', cleanUrl || '/');
+          } catch {
+            // Ignore history state errors
+          }
+          setPendingPasswordResetCode(null);
+          if (completedEmail && firebaseUser) {
+            showToast('Password updated successfully.');
+          }
+        }}
+      />
+    );
+  }
+
   if (!firebaseUser || !firebaseUser.emailVerified || !profile) {
     const unverifiedEmail =
       firebaseUser && !firebaseUser.emailVerified
@@ -3061,23 +3136,15 @@ export default function App() {
         </button>
       </div>
 
-      {/* Footer: StormLabs Logo + Sync + Sign Out */}
+      {/* Footer: Frontier Forge Logo + Sync + Sign Out */}
       <div className="pt-3 mt-3 border-t border-slate-200 dark:border-slate-800 shrink-0">
         <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="inline-flex items-center shrink-0 pointer-events-none select-none">
-            <img
-              src={`${(import.meta.env.BASE_URL || '/').replace(/\/?$/, '/')}stormlabs-dark.png`}
-              alt="StormLabs"
-              className="h-3.5 w-auto object-contain dark:hidden"
-              draggable={false}
-            />
-            <img
-              src={`${(import.meta.env.BASE_URL || '/').replace(/\/?$/, '/')}stormlabs-light.png`}
-              alt="StormLabs"
-              className="h-3.5 w-auto object-contain hidden dark:block"
-              draggable={false}
-            />
-          </span>
+          <div className="flex flex-col items-start gap-0.5 shrink-0 pointer-events-none select-none">
+            <FrontierForgeLogo className="h-7" />
+            <span className="text-[10px] leading-tight text-slate-500 dark:text-slate-400">
+              by StormLabs
+            </span>
+          </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
             <span

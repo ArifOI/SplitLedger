@@ -58,3 +58,52 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     </span>
   );
 };
+
+interface PartnerLogoProps {
+  className?: string;
+}
+
+export const FrontierForgeLogo: React.FC<PartnerLogoProps> = ({ className = 'h-7' }) => {
+  const lightModeLogo = assetUrl('FrontierForge_D.svg');
+  const darkModeLogo = assetUrl('FrontierForge_L.svg');
+
+  return (
+    <span className="inline-flex items-center shrink-0 pointer-events-none select-none">
+      <img
+        src={lightModeLogo}
+        alt="Frontier Forge"
+        className={`${className} w-auto object-contain dark:hidden`}
+        draggable={false}
+      />
+      <img
+        src={darkModeLogo}
+        alt="Frontier Forge"
+        className={`${className} w-auto object-contain hidden dark:block`}
+        draggable={false}
+      />
+    </span>
+  );
+};
+
+export const StormLabsLogo: React.FC<PartnerLogoProps> = ({ className = 'h-4' }) => {
+  const lightModeLogo = assetUrl('stormlabs-dark.png');
+  const darkModeLogo = assetUrl('stormlabs-light.png');
+
+  return (
+    <span className="inline-flex items-center shrink-0 pointer-events-none select-none">
+      <img
+        src={lightModeLogo}
+        alt="StormLabs"
+        className={`${className} w-auto object-contain dark:hidden`}
+        draggable={false}
+      />
+      <img
+        src={darkModeLogo}
+        alt="StormLabs"
+        className={`${className} w-auto object-contain hidden dark:block`}
+        draggable={false}
+      />
+    </span>
+  );
+};
+

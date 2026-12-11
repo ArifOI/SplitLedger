@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   BookOpen,
-  Camera,
   Fingerprint,
   Globe,
   KeyRound,
@@ -15,6 +14,7 @@ import {
   Shuffle,
   Sparkles,
   Sun,
+  Upload,
   User as UserIcon,
 } from 'lucide-react';
 import { CurrencyCode, ThemePreference, UserProfile } from '../types';
@@ -269,7 +269,9 @@ export const SecurityVaultView: React.FC<SecurityVaultViewProps> = ({
     setSendingResetEmail(true);
     try {
       await onSendSelfPasswordReset();
-      notify(`Password reset email sent to ${profile.email}.`);
+      notify(
+        `Password reset email sent to ${profile.email}. Check your inbox or Spam folder and search for "PaySplitr".`
+      );
     } catch (err) {
       fail(err);
     } finally {
@@ -479,8 +481,8 @@ export const SecurityVaultView: React.FC<SecurityVaultViewProps> = ({
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center min-w-0">
-          <div className="md:col-span-5 flex flex-col sm:flex-row items-start sm:items-center gap-3.5 sm:gap-4 min-w-0">
+        <div className="flex flex-col sm:flex-row sm:items-end gap-4 sm:gap-5 min-w-0">
+          <div className="flex items-end gap-3.5 shrink-0">
             <div className="relative shrink-0">
               {effectivePhoto && !previewFailed ? (
                 <img
@@ -496,7 +498,10 @@ export const SecurityVaultView: React.FC<SecurityVaultViewProps> = ({
                 </div>
               )}
             </div>
-            <div className="w-full sm:w-auto sm:flex-1 min-w-0">
+            <div className="space-y-1.5 shrink-0">
+              <span className="block text-xs leading-4 font-medium text-slate-600 dark:text-slate-400">
+                Photo
+              </span>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -504,32 +509,37 @@ export const SecurityVaultView: React.FC<SecurityVaultViewProps> = ({
                 onChange={handlePhotoFileChange}
                 className="hidden"
               />
-              <div className="grid grid-cols-2 sm:flex sm:flex-nowrap items-center gap-2 w-full">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   disabled={uploadingPhoto}
                   onClick={() => fileInputRef.current?.click()}
-                  className="min-w-0 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 disabled:opacity-60 text-white dark:text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  title={uploadingPhoto ? 'Uploading photo...' : 'Upload Photo'}
+                  aria-label="Upload Photo"
+                  className="w-[42px] h-[42px] rounded-full bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 disabled:opacity-60 text-white dark:text-slate-950 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                 >
-                  <Camera className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{uploadingPhoto ? 'Saving...' : 'Upload Photo'}</span>
+                  <Upload className={`w-4 h-4 ${uploadingPhoto ? 'animate-pulse' : ''}`} />
                 </button>
                 <button
                   type="button"
                   disabled={uploadingPhoto}
                   onClick={handleAssignCuteAvatar}
-                  className="min-w-0 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  title="Shuffle Avatar"
+                  aria-label="Shuffle Avatar"
+                  className="w-[42px] h-[42px] rounded-full border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                 >
-                  <Shuffle className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                  <span className="truncate">Shuffle Avatar</span>
+                  <Shuffle className="w-4 h-4" />
                 </button>
               </div>
             </div>
           </div>
 
-          <div className="md:col-span-7 min-w-0">
+          <div className="flex-1 min-w-0">
             <form onSubmit={handleSaveDisplayName} className="space-y-1.5 min-w-0">
-              <label htmlFor="profile-display-name" className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+              <label
+                htmlFor="profile-display-name"
+                className="block text-xs leading-4 font-medium text-slate-600 dark:text-slate-400"
+              >
                 Name
               </label>
               <div className="flex items-center gap-2 min-w-0">
@@ -540,13 +550,13 @@ export const SecurityVaultView: React.FC<SecurityVaultViewProps> = ({
                   value={nameInput}
                   onChange={(e) => setNameInput(e.target.value)}
                   placeholder="Your name"
-                  className="min-w-0 flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
+                  className="min-w-0 flex-1 h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
                   required
                 />
                 <button
                   type="submit"
                   disabled={savingProfile}
-                  className="min-h-[42px] w-[96px] sm:w-[112px] px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 disabled:opacity-60 text-white dark:text-slate-950 text-xs font-semibold flex items-center justify-center shrink-0 cursor-pointer whitespace-nowrap"
+                  className="h-[42px] w-[96px] sm:w-[112px] px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 disabled:opacity-60 text-white dark:text-slate-950 text-xs font-semibold flex items-center justify-center shrink-0 cursor-pointer whitespace-nowrap"
                 >
                   {savingProfile ? 'Saving...' : 'Save Name'}
                 </button>
