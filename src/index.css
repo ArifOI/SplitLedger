@@ -57,6 +57,22 @@
     }
   }
 
+  /* Normalize iOS/WebKit date inputs so width and height match standard inputs exactly */
+  input[type="date"] {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  input[type="date"]::-webkit-date-and-time-value {
+    text-align: left;
+    min-height: 1.25em;
+  }
+
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
     text-wrap: balance;

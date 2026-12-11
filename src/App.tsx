@@ -36,6 +36,7 @@ import {
   ArchiveRestore,
   ArrowRightLeft,
   Bell,
+  BellRing,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -326,9 +327,14 @@ export default function App() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ExpenseCategory>('all');
+  const [expenseSort, setExpenseSort] = useState<
+    'date_desc' | 'date_asc' | 'added_desc' | 'added_asc' | 'amount_desc' | 'amount_asc' | 'title_asc'
+  >('date_desc');
   const [showExpenseSheet, setShowExpenseSheet] = useState(false);
   const [editingExpense, setEditingExpense] = useState<DecryptedExpense | null>(null);
   const [settlingDebt, setSettlingDebt] = useState<SimplifiedDebt | null>(null);
+  const [nudgingDebtKey, setNudgingDebtKey] = useState<string | null>(null);
+  const [nudgedDebtKeys, setNudgedDebtKeys] = useState<Record<string, boolean>>({});
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [showInviteIndividualModal, setShowInviteIndividualModal] = useState(false);
   const [showAlertsDrawer, setShowAlertsDrawer] = useState(false);
@@ -2459,6 +2465,7 @@ export default function App() {
       defaultCurrency: result.defaultCurrency,
       upiId: result.upiId,
       expenseBiometricEnabled: result.expenseBiometricEnabled,
+      notificationsEnabled: result.notificationsEnabled,
       ...(result.webauthnCredentialId ? { webauthnCredentialId: result.webauthnCredentialId } : {}),
       ...(result.pinHash ? { pinHash: result.pinHash } : {}),
       onboardingCompleted: true,
@@ -2888,6 +2895,29 @@ export default function App() {
       `Hi ${recipientName}, please add your UPI ID in Settings so I can settle our balance via UPI QR.`
     );
     showToast(`Sent UPI reminder to ${recipientName} in Chat`);
+  };
+
+  const handleNudgeDebtor = async (debt: SimplifiedDebt) => {
+    if (!activeGroup) return;
+    const key = `${activeGroup.id}:${debt.fromMemberId}:${debt.toMemberId}`;
+    if (nudgingDebtKey === key) return;
+    setNudgingDebtKey(key);
+    try {
+      const amtDisplay = convertCurrency(
+        debt.amountBase,
+        activeGroup.baseCurrency,
+        activeDisplayCurrency
+      );
+      const formatted = formatMoney(amtDisplay, activeDisplayCurrency);
+      const upiHint = profile?.upiId ? ` (UPI: ${profile.upiId})` : '';
+      await handleSendMessage(
+        `Friendly nudge for ${debt.fromName}: please settle ${formatted}${upiHint} when you get a chance.`
+      );
+      setNudgedDebtKeys((prev) => ({ ...prev, [key]: true }));
+      showToast(`Nudged ${debt.fromName} for ${formatted}`);
+    } finally {
+      setNudgingDebtKey((prev) => (prev === key ? null : prev));
+    }
   };
 
   const handleLoadGoaDemo = async () => {
@@ -3642,19 +3672,77 @@ export default function App() {
     }
   };
 
+  const expenseOrderMap = useMemo(() => {
+    const getCreatedMs = (exp: DecryptedExpense): number => {
+      const ts = exp.createdAt as
+        | { toMillis?: () => number; seconds?: number; nanoseconds?: number }
+        | number
+        | undefined;
+      if (ts && typeof ts === 'object' && typeof ts.toMillis === 'function') {
+        return ts.toMillis();
+      }
+      if (ts && typeof ts === 'object' && typeof ts.seconds === 'number') {
+        return ts.seconds * 1000 + Math.floor((ts.nanoseconds || 0) / 1e6);
+      }
+      if (typeof ts === 'number' && Number.isFinite(ts)) {
+        return ts;
+      }
+      return Number.MAX_SAFE_INTEGER;
+    };
+
+    const chronological = [...decryptedExpenses].sort((a, b) => {
+      const diff = getCreatedMs(a) - getCreatedMs(b);
+      if (diff !== 0) return diff;
+      const dateDiff = a.expenseDate.localeCompare(b.expenseDate);
+      if (dateDiff !== 0) return dateDiff;
+      return a.id.localeCompare(b.id);
+    });
+
+    const map = new Map<string, number>();
+    chronological.forEach((exp, idx) => {
+      map.set(exp.id, idx + 1);
+    });
+    return map;
+  }, [decryptedExpenses]);
+
   const filteredExpenses = useMemo(() => {
-    return decryptedExpenses.filter((exp) => {
+    const filtered = decryptedExpenses.filter((exp) => {
       if (categoryFilter !== 'all' && exp.category !== categoryFilter) return false;
       if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
+        const q = searchQuery.trim().toLowerCase();
+        const num = expenseOrderMap.get(exp.id);
+        const matchNum =
+          num !== undefined && (`${num}.` === q || `#${num}` === q || String(num) === q);
         const matchTitle = exp.title.toLowerCase().includes(q);
         const matchNote = (exp.notes || '').toLowerCase().includes(q);
         const matchCat = CATEGORY_LABELS[exp.category].toLowerCase().includes(q);
-        return matchTitle || matchNote || matchCat;
+        return matchNum || matchTitle || matchNote || matchCat;
       }
       return true;
     });
-  }, [decryptedExpenses, categoryFilter, searchQuery]);
+
+    return [...filtered].sort((a, b) => {
+      const orderA = expenseOrderMap.get(a.id) ?? 0;
+      const orderB = expenseOrderMap.get(b.id) ?? 0;
+      switch (expenseSort) {
+        case 'date_asc':
+          return a.expenseDate.localeCompare(b.expenseDate) || orderA - orderB;
+        case 'added_desc':
+          return orderB - orderA;
+        case 'added_asc':
+          return orderA - orderB;
+        case 'amount_desc':
+          return b.baseAmount - a.baseAmount || orderB - orderA;
+        case 'amount_asc':
+          return a.baseAmount - b.baseAmount || orderA - orderB;
+        case 'title_asc':
+          return a.title.localeCompare(b.title) || orderA - orderB;
+        case 'date_desc':
+        default:
+          return b.expenseDate.localeCompare(a.expenseDate) || orderB - orderA;
+      }
+    });
+  }, [decryptedExpenses, categoryFilter, searchQuery, expenseSort, expenseOrderMap]);
 
   const unreadAlertCount = useMemo(() => alerts.filter((a) => !a.read).length, [alerts]);
   const memberLookup = useMemo(() => new Map(members.map((m) => [m.id, m.displayName])), [members]);
@@ -3787,6 +3875,16 @@ export default function App() {
   const categoryFilterOptions = [
     { value: 'all', label: 'All Categories' },
     ...Object.entries(CATEGORY_LABELS).map(([k, v]) => ({ value: k, label: v })),
+  ];
+
+  const expenseSortOptions = [
+    { value: 'date_desc', label: 'Date: Newest first' },
+    { value: 'date_asc', label: 'Date: Oldest first' },
+    { value: 'added_desc', label: 'Added: Latest first' },
+    { value: 'added_asc', label: 'Added: 1. first' },
+    { value: 'amount_desc', label: 'Amount: High to low' },
+    { value: 'amount_asc', label: 'Amount: Low to high' },
+    { value: 'title_asc', label: 'Name: A to Z' },
   ];
 
   const userPhoto = profile.photoUrl || firebaseUser.photoURL;
@@ -4253,10 +4351,10 @@ export default function App() {
           {renderSidebarBody(false)}
         </aside>
 
-        {/* Main Workspace Canvas (seamless mouse-wheel & finger-swipe scroll, hidden scrollbar) */}
-        <main className="flex-1 min-w-0 min-h-0 overflow-x-hidden seamless-scroll print:overflow-visible p-4 sm:p-6 lg:p-8 pb-6 lg:pb-8 space-y-5">
-          {/* Chosen Trip / Group Banner Header on Main Screen */}
-          <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800 no-print">
+        {/* Workspace Column: Persistent Group/Friends Name Bar + Scrollable Canvas */}
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden print:overflow-visible">
+          {/* Persistent Group / Friends / Page Name Bar (pinned directly below PaySplitr top bar) */}
+          <div className="shrink-0 z-20 px-4 sm:px-6 lg:px-8 py-3 sm:py-3.5 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 no-print">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 {activeTab === 'settings' ? (
@@ -4360,6 +4458,8 @@ export default function App() {
             </div>
           </div>
 
+          {/* Main Workspace Canvas (seamless mouse-wheel & finger-swipe scroll, hidden scrollbar) */}
+          <main className="flex-1 min-w-0 min-h-0 overflow-x-hidden seamless-scroll print:overflow-visible p-4 sm:p-6 lg:p-8 pb-6 lg:pb-8 space-y-5">
           {/* Empty State if user has no groups */}
           {!activeGroup && isGroupWorkspacePage && (
             <div className="p-8 sm:p-12 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center max-w-xl mx-auto space-y-5">
@@ -4490,6 +4590,16 @@ export default function App() {
                           activeGroup.baseCurrency,
                           activeDisplayCurrency
                         );
+                        const isUserDebtor = Boolean(
+                          currentUserMember && debt.fromMemberId === currentUserMember.id
+                        );
+                        const isUserCreditor = Boolean(
+                          currentUserMember && debt.toMemberId === currentUserMember.id
+                        );
+                        const debtKey = `${activeGroup.id}:${debt.fromMemberId}:${debt.toMemberId}`;
+                        const isNudging = nudgingDebtKey === debtKey;
+                        const wasNudged = Boolean(nudgedDebtKeys[debtKey]);
+
                         return (
                           <div
                             key={`${debt.fromMemberId}-${debt.toMemberId}`}
@@ -4518,13 +4628,38 @@ export default function App() {
                                 )}
                               </p>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => setSettlingDebt(debt)}
-                              className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 text-white dark:text-slate-950 text-xs font-semibold whitespace-nowrap cursor-pointer"
-                            >
-                              Settle via UPI
-                            </button>
+
+                            {isUserDebtor && (
+                              <button
+                                type="button"
+                                onClick={() => setSettlingDebt(debt)}
+                                className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 text-white dark:text-slate-950 text-xs font-semibold whitespace-nowrap cursor-pointer"
+                              >
+                                Pay via UPI
+                              </button>
+                            )}
+
+                            {!isUserDebtor && isUserCreditor && (
+                              <button
+                                type="button"
+                                disabled={isNudging}
+                                onClick={() => handleNudgeDebtor(debt)}
+                                className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60 ${
+                                  wasNudged
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/70'
+                                    : 'border border-amber-300 dark:border-amber-800/80 bg-amber-50/80 dark:bg-amber-950/30 hover:bg-amber-100/80 dark:hover:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                                }`}
+                              >
+                                {wasNudged ? (
+                                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <BellRing className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span>
+                                  {isNudging ? 'Nudging...' : wasNudged ? 'Nudged' : 'Nudge'}
+                                </span>
+                              </button>
+                            )}
                           </div>
                         );
                       })}
@@ -4749,25 +4884,45 @@ export default function App() {
           {activeGroup && activeTab === 'expenses' && (
             <div className="space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="relative flex-1 max-w-md">
+                <div className="relative flex-1 min-w-0">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     ref={searchInputRef}
                     type="search"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search expenses... (press /)"
+                    placeholder="Search expenses or number... (press /)"
                     className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
                   />
                 </div>
 
-                <CustomSelect
-                  value={categoryFilter}
-                  onChange={(v) => setCategoryFilter(v as 'all' | ExpenseCategory)}
-                  options={categoryFilterOptions}
-                  ariaLabel="Filter by expense category"
-                  className="w-full sm:w-52"
-                />
+                <div className="grid grid-cols-2 sm:flex sm:items-center gap-2.5 shrink-0">
+                  <CustomSelect
+                    value={categoryFilter}
+                    onChange={(v) => setCategoryFilter(v as 'all' | ExpenseCategory)}
+                    options={categoryFilterOptions}
+                    ariaLabel="Filter by expense category"
+                    className="w-full sm:w-44"
+                  />
+                  <CustomSelect
+                    value={expenseSort}
+                    onChange={(v) =>
+                      setExpenseSort(
+                        v as
+                          | 'date_desc'
+                          | 'date_asc'
+                          | 'added_desc'
+                          | 'added_asc'
+                          | 'amount_desc'
+                          | 'amount_asc'
+                          | 'title_asc'
+                      )
+                    }
+                    options={expenseSortOptions}
+                    ariaLabel="Sort expenses"
+                    className="w-full sm:w-48"
+                  />
+                </div>
               </div>
 
               <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
@@ -4788,36 +4943,46 @@ export default function App() {
                     </button>
                   </div>
                 ) : (
-                  filteredExpenses.map((exp) => (
-                    <div
-                      key={exp.id}
-                      className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2">
-                          <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                            {exp.title}
-                          </p>
-                          {exp.hasPendingWrites && (
-                            <span className="text-[11px] font-mono text-amber-600 dark:text-amber-400">
-                              · Queued
-                            </span>
-                          )}
+                  filteredExpenses.map((exp) => {
+                    const expenseNum = expenseOrderMap.get(exp.id) ?? 1;
+                    return (
+                      <div
+                        key={exp.id}
+                        className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
+                      >
+                        <div className="flex items-start gap-3 min-w-0">
+                          <span
+                            className="font-mono text-sm font-semibold text-slate-400 dark:text-slate-500 tabular-nums shrink-0 pt-0.5 min-w-[2.25ch]"
+                            aria-label={`Expense number ${expenseNum}`}
+                          >
+                            {expenseNum}.
+                          </span>
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-2">
+                              <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                                {exp.title}
+                              </p>
+                              {exp.hasPendingWrites && (
+                                <span className="text-[11px] font-mono text-amber-600 dark:text-amber-400">
+                                  · Queued
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                              {exp.expenseDate} · {CATEGORY_LABELS[exp.category]} · Paid by{' '}
+                              {memberLookup.get(exp.paidByMemberId) || 'Member'} · Split {exp.splitType}
+                            </p>
+                            {exp.notes && (
+                              <p className="text-xs text-slate-600 dark:text-slate-400 italic">
+                                {exp.notes}
+                              </p>
+                            )}
+                          </div>
                         </div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                          {exp.expenseDate} · {CATEGORY_LABELS[exp.category]} · Paid by{' '}
-                          {memberLookup.get(exp.paidByMemberId) || 'Member'} · Split {exp.splitType}
-                        </p>
-                        {exp.notes && (
-                          <p className="text-xs text-slate-600 dark:text-slate-400 italic">
-                            {exp.notes}
-                          </p>
-                        )}
-                      </div>
 
                       <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
                         <div className="sm:text-right">
-                          <p className="font-mono text-sm font-bold text-slate-900 dark:text-white">
+                          <p className="font-mono text-lg sm:text-xl font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white">
                             {formatMoney(
                               convertCurrency(
                                 exp.baseAmount,
@@ -4870,8 +5035,9 @@ export default function App() {
                           </button>
                         </div>
                       </div>
-                    </div>
-                  ))
+                      </div>
+                    );
+                  })
                 )}
               </div>
 
@@ -5030,7 +5196,8 @@ export default function App() {
               />
             </Suspense>
           )}
-        </main>
+          </main>
+        </div>
       </div>
 
       {/* Mobile Bottom Thumb-Zone Navigation (< 1024px, Only on Group / Trip / Friends Pages) */}

@@ -19,6 +19,7 @@ function detectStandalonePwa(): boolean {
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isStandalone, setIsStandalone] = useState<boolean>(() => detectStandalonePwa());
+  const [justInstalled, setJustInstalled] = useState<boolean>(false);
   const [isIOS, setIsIOS] = useState(false);
 
   useEffect(() => {
@@ -28,7 +29,9 @@ export function usePWAInstall() {
     updateStandalone();
 
     const userAgent = window.navigator.userAgent.toLowerCase();
-    const isIOSDevice = /iphone|ipad|ipod/.test(userAgent);
+    const isIOSDevice =
+      /iphone|ipad|ipod/.test(userAgent) ||
+      (window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1);
     setIsIOS(isIOSDevice);
 
     const mediaQuery = window.matchMedia('(display-mode: standalone)');
@@ -44,6 +47,7 @@ export function usePWAInstall() {
 
     const handleAppInstalled = () => {
       setDeferredPrompt(null);
+      setJustInstalled(true);
       updateStandalone();
     };
 
@@ -65,6 +69,7 @@ export function usePWAInstall() {
     const { outcome } = await deferredPrompt.userChoice;
     if (outcome === 'accepted') {
       setDeferredPrompt(null);
+      setJustInstalled(true);
       setIsStandalone(detectStandalonePwa());
       return true;
     }
@@ -73,7 +78,7 @@ export function usePWAInstall() {
 
   return {
     isInstallable: !!deferredPrompt,
-    isInstalled: isStandalone,
+    isInstalled: isStandalone || justInstalled,
     isStandalone,
     isIOS,
     install,

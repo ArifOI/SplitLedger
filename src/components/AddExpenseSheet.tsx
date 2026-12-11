@@ -291,7 +291,7 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
           </div>
         </div>
 
-        <form onSubmit={handleFormSubmit} className="flex-1 overflow-y-auto p-5 space-y-5">
+        <form onSubmit={handleFormSubmit} className="flex-1 overflow-y-auto overflow-x-hidden p-5 space-y-5">
           {error && (
             <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
               {error}
@@ -299,7 +299,7 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
-            <div className="sm:col-span-7">
+            <div className="sm:col-span-7 min-w-0">
               <label htmlFor="exp-title" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                 Description
               </label>
@@ -310,12 +310,12 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="e.g., Dinner at Thalassa or Shinkansen tickets"
-                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
+                className="w-full h-[44px] px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
                 required
               />
             </div>
 
-            <div className="sm:col-span-5">
+            <div className="sm:col-span-5 min-w-0">
               <label htmlFor="exp-date" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                 Date
               </label>
@@ -324,14 +324,14 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
                 type="date"
                 value={expenseDate}
                 onChange={(e) => setExpenseDate(e.target.value)}
-                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
+                className="block w-full min-w-0 max-w-full h-[44px] px-3.5 py-2 appearance-none box-border rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
                 required
               />
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
-            <div className="sm:col-span-5">
+            <div className="sm:col-span-5 min-w-0">
               <label htmlFor="exp-currency" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                 Expense Currency
               </label>
@@ -343,7 +343,7 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
               />
             </div>
 
-            <div className="sm:col-span-7">
+            <div className="sm:col-span-7 min-w-0">
               <label htmlFor="exp-amount" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                 Amount
               </label>
@@ -355,7 +355,7 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
                 value={amountStr}
                 onChange={(e) => setAmountStr(e.target.value)}
                 placeholder="0.00"
-                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-mono text-base font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
+                className="w-full h-[44px] px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-mono text-base font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-700 dark:focus:ring-emerald-400"
                 required
               />
             </div>
