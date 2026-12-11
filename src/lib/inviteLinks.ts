@@ -313,3 +313,81 @@ export function clearPendingInvite(): void {
     // Ignore
   }
 }
+
+const FRIEND_UID_RE = /^[A-Za-z0-9_-]{6,128}$/;
+const PENDING_FRIEND_STORAGE_KEY = 'splitledger_pending_friend_uid_v1';
+
+export function buildFriendQrUrl(uid: string, origin?: string): string {
+  const appRoot = getAppRootUrl(origin);
+  const params = new URLSearchParams();
+  params.set('addFriend', uid.trim());
+  return `${appRoot}?${params.toString()}`;
+}
+
+export function buildFriendShareMessage(
+  displayName: string,
+  uid: string,
+  origin?: string
+): string {
+  const cleanName = displayName.trim() || 'Your friend';
+  const url = buildFriendQrUrl(uid, origin);
+  return `${cleanName} wants to add you on PaySplitr! Open the app here: ${url}`;
+}
+
+export function extractFriendUidFromScan(rawInput: string): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  try {
+    const parsedUrl = new URL(trimmed);
+    const paramUid = parsedUrl.searchParams.get('addFriend')?.trim() || '';
+    if (FRIEND_UID_RE.test(paramUid)) {
+      return paramUid;
+    }
+  } catch {
+    // Not a full URL; check query pattern or raw UID below
+  }
+
+  const queryMatch = trimmed.match(/[?&]addFriend=([A-Za-z0-9_-]{6,128})/i);
+  if (queryMatch?.[1] && FRIEND_UID_RE.test(queryMatch[1])) {
+    return queryMatch[1];
+  }
+
+  if (FRIEND_UID_RE.test(trimmed)) {
+    return trimmed;
+  }
+
+  return null;
+}
+
+export function parseFriendUidFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const uid = params.get('addFriend')?.trim() || '';
+  return FRIEND_UID_RE.test(uid) ? uid : null;
+}
+
+export function savePendingFriendUid(uid: string): void {
+  try {
+    sessionStorage.setItem(PENDING_FRIEND_STORAGE_KEY, uid);
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
+export function loadPendingFriendUid(): string | null {
+  try {
+    const val = sessionStorage.getItem(PENDING_FRIEND_STORAGE_KEY)?.trim() || '';
+    return FRIEND_UID_RE.test(val) ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingFriendUid(): void {
+  try {
+    sessionStorage.removeItem(PENDING_FRIEND_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}

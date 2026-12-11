@@ -54,6 +54,16 @@ export interface PhoneRegistryEntry {
   updatedAt?: unknown;
 }
 
+export interface FriendCard {
+  uid: string;
+  displayName: string;
+  photoUrl?: string;
+  upiId?: string;
+  defaultCurrency: CurrencyCode;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface ExpenseGroup {
   id: string;
   ownerId: string;
@@ -84,6 +94,7 @@ export interface GroupMember {
   encryptedProfile?: string;
   encryptedProfileIv?: string;
   upiId?: string;
+  photoUrl?: string;
   createdBy: string;
   createdAt?: unknown;
   updatedAt?: unknown;

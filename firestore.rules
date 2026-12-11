@@ -137,6 +137,7 @@ service cloud.firestore {
         (!('encryptedProfile' in data) || (data.encryptedProfile is string && data.encryptedProfile.size() <= 2048)) &&
         (!('encryptedProfileIv' in data) || (data.encryptedProfileIv is string && data.encryptedProfileIv.size() <= 128)) &&
         (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 100)) &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 65536)) &&
         data.createdBy is string && isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -219,6 +220,16 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidFriendCard(data, userId) {
+      return data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 65536)) &&
+        (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 100)) &&
+        isValidCurrency(data.defaultCurrency) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /users/{userId} {
@@ -267,6 +278,28 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
         allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(alertId);
       }
+    }
+
+    match /friendCards/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['uid', 'displayName', 'defaultCurrency', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'displayName', 'photoUrl', 'upiId', 'defaultCurrency', 'createdAt', 'updatedAt']) &&
+        isValidFriendCard(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidFriendCard(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'upiId', 'defaultCurrency', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
     }
 
     match /phoneRegistry/{phoneHash} {
@@ -320,10 +353,23 @@ service cloud.firestore {
         incoming().keys().hasOnly(['id', 'ownerId', 'ownerDisplayName', 'peerDisplayName', 'memberUids', 'kind', 'name', 'tripDate', 'archived', 'encryptedMeta', 'encryptedMetaIv', 'baseCurrency', 'budgetLimit', 'inviteCode', 'keyFingerprint', 'createdAt', 'updatedAt']) &&
         isValidGroup(incoming(), groupId) &&
         incoming().ownerId == request.auth.uid &&
-        incoming().memberUids.size() == 1 &&
-        incoming().memberUids[0] == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (
+          (
+            incoming().memberUids.size() == 1 &&
+            incoming().memberUids[0] == request.auth.uid
+          ) ||
+          (
+            incoming().kind == 'direct' &&
+            incoming().memberUids.size() == 2 &&
+            incoming().memberUids[0] == request.auth.uid &&
+            incoming().memberUids[1] is string &&
+            isValidId(incoming().memberUids[1]) &&
+            incoming().memberUids[1] != request.auth.uid &&
+            exists(/databases/$(database)/documents/friendCards/$(incoming().memberUids[1]))
+          )
+        );
       allow update: if isVerifiedUser() &&
         isValidId(groupId) &&
         isValidGroup(incoming(), groupId) &&
@@ -362,7 +408,7 @@ service cloud.firestore {
           isValidId(groupId) &&
           isValidId(memberId) &&
           incoming().keys().hasAll(['id', 'groupId', 'groupMemberUids', 'uid', 'role', 'displayName', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['id', 'groupId', 'groupMemberUids', 'uid', 'role', 'displayName', 'encryptedProfile', 'encryptedProfileIv', 'upiId', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'groupId', 'groupMemberUids', 'uid', 'role', 'displayName', 'encryptedProfile', 'encryptedProfileIv', 'upiId', 'photoUrl', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidGroupMember(incoming(), memberId, groupId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().createdAt == request.time &&
@@ -381,7 +427,7 @@ service cloud.firestore {
           (
             (
               (isGroupOwner(groupId) || existing().uid == request.auth.uid || existing().createdBy == request.auth.uid) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'encryptedProfile', 'encryptedProfileIv', 'upiId', 'groupMemberUids', 'uid', 'role', 'updatedAt'])
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'encryptedProfile', 'encryptedProfileIv', 'upiId', 'photoUrl', 'groupMemberUids', 'uid', 'role', 'updatedAt'])
             ) ||
             (
               incoming().diff(existing()).affectedKeys().hasOnly(['groupMemberUids', 'updatedAt'])

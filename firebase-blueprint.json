@@ -242,6 +242,11 @@
           "minLength": 0,
           "maxLength": 100
         },
+        "photoUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 65536
+        },
         "createdBy": {
           "type": "string",
           "minLength": 1,
@@ -625,6 +630,47 @@
         }
       },
       "required": ["phoneHash", "uid", "maskedEmail", "encryptedEmail", "encryptedEmailIv", "authMethod", "createdAt", "updatedAt"]
+    },
+    "FriendCard": {
+      "title": "FriendCard",
+      "description": "PII-isolated public friend card looked up by exact UID when scanning a friend's Add Friend QR code.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 65536
+        },
+        "upiId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "defaultCurrency": {
+          "type": "string",
+          "enum": ["INR", "USD", "EUR", "GBP", "JPY", "AED", "THB", "SGD"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "defaultCurrency", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -636,13 +682,17 @@
       "schema": { "$ref": "#/entities/UserAlert" },
       "description": "Pending debt reminders and group budget alerts."
     },
+    "/friendCards/{userId}": {
+      "schema": { "$ref": "#/entities/FriendCard" },
+      "description": "Single-get PII-free friend discovery card for QR code friend connections (no list allowed)."
+    },
     "/phoneRegistry/{phoneHash}": {
       "schema": { "$ref": "#/entities/PhoneRegistryEntry" },
       "description": "Single-get hashed phone discovery and uniqueness index (no list allowed; login email AES-GCM encrypted with phone-derived key)."
     },
     "/groups/{groupId}": {
       "schema": { "$ref": "#/entities/ExpenseGroup" },
-      "description": "Shared trips, household groups, and 1-to-1 non-group ledgers."
+      "description": "Shared trips, household groups, and 1-to-1 friends ledgers."
     },
     "/groups/{groupId}/members/{memberId}": {
       "schema": { "$ref": "#/entities/GroupMember" },

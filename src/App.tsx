@@ -41,7 +41,6 @@ import {
   ChevronDown,
   ChevronRight,
   CloudOff,
-  Copy,
   Edit3,
   Globe,
   Home,
@@ -56,7 +55,6 @@ import {
   RefreshCw,
   Search,
   Settings,
-  Share2,
   Sparkles,
   Trash2,
   User as UserIcon,
@@ -71,6 +69,7 @@ import {
   EncryptedExpenseData,
   ExpenseCategory,
   ExpenseGroup,
+  FriendCard,
   GroupExpense,
   GroupKind,
   GroupMember,
@@ -124,6 +123,7 @@ import {
 import { ResetPasswordPage } from './components/ResetPasswordPage';
 import { AlertsDrawer } from './components/AlertsDrawer';
 import { ChatView } from './components/ChatView';
+import { MemberRemovalSettlementOption, MembersView } from './components/MembersView';
 import { DebtDistributionChart, MonthlySpendingChart } from './components/Charts';
 import { CustomSelect } from './components/CustomSelect';
 import { CurrencyIcon } from './components/CurrencyIcon';
@@ -147,8 +147,8 @@ const SettleUpModal = lazy(() =>
 const CreateJoinGroupModal = lazy(() =>
   import('./components/CreateJoinGroupModal').then((m) => ({ default: m.CreateJoinGroupModal }))
 );
-const InviteIndividualModal = lazy(() =>
-  import('./components/InviteIndividualModal').then((m) => ({ default: m.InviteIndividualModal }))
+const AddFriendModal = lazy(() =>
+  import('./components/AddFriendModal').then((m) => ({ default: m.AddFriendModal }))
 );
 const AnalyticsReportsView = lazy(() =>
   import('./components/AnalyticsReportsView').then((m) => ({ default: m.AnalyticsReportsView }))
@@ -176,18 +176,22 @@ const ShareInviteModal = lazy(() =>
 );
 import {
   ParsedPendingInvite,
+  clearPendingFriendUid,
   clearPendingInvite,
   encodeTripDateRange,
   extractInviteCode,
   getAppRootUrl,
+  loadPendingFriendUid,
   loadPendingInvite,
+  parseFriendUidFromLocation,
   parseInviteFromLocation,
   parseTripDateRange,
   resolveGroupTripDateLabel,
+  savePendingFriendUid,
   savePendingInvite,
 } from './lib/inviteLinks';
 
-type WorkspaceTab = 'overview' | 'expenses' | 'analytics' | 'chat' | 'settings' | 'profile';
+type WorkspaceTab = 'overview' | 'expenses' | 'analytics' | 'chat' | 'members' | 'settings' | 'profile';
 
 const PENDING_SIGNUP_META_KEY = 'splitledger_pending_signup_meta_v1';
 
@@ -334,8 +338,6 @@ export default function App() {
   const [editGroupError, setEditGroupError] = useState<string | null>(null);
   const [savingGroupEdit, setSavingGroupEdit] = useState(false);
   const [directOppositeNames, setDirectOppositeNames] = useState<Record<string, string>>({});
-  const [newCompanionName, setNewCompanionName] = useState('');
-  const [newCompanionUpi, setNewCompanionUpi] = useState('');
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [showShareInviteModal, setShowShareInviteModal] = useState(false);
   const [overviewYearFilter, setOverviewYearFilter] = useState<string>('all');
@@ -349,6 +351,17 @@ export default function App() {
   });
   const [joiningPendingInvite, setJoiningPendingInvite] = useState(false);
   const [pendingInviteError, setPendingInviteError] = useState<string | null>(null);
+  const [pendingFriendUid, setPendingFriendUid] = useState<string | null>(() => {
+    const fromUrl = parseFriendUidFromLocation();
+    if (fromUrl) {
+      savePendingFriendUid(fromUrl);
+      return fromUrl;
+    }
+    return loadPendingFriendUid();
+  });
+  const [pendingFriendCard, setPendingFriendCard] = useState<FriendCard | null>(null);
+  const [addingPendingFriend, setAddingPendingFriend] = useState(false);
+  const [pendingFriendError, setPendingFriendError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [replaySetupOpen, setReplaySetupOpen] = useState(false);
   const [replayTutorialOpen, setReplayTutorialOpen] = useState(false);
@@ -365,6 +378,7 @@ export default function App() {
   const expenseBioResolverRef = useRef<((verified: boolean) => void) | null>(null);
   const fetchedDirectNameIdsRef = useRef<Set<string>>(new Set());
   const syncedOwnedGroupSigRef = useRef<Map<string, string>>(new Map());
+  const syncedFriendCardSigRef = useRef<string>('');
 
   useEffect(() => {
     setOverviewYearFilter('all');
@@ -403,6 +417,107 @@ export default function App() {
       clearPendingInviteState();
     }
   }, [firebaseUser, pendingInvite, groups, clearPendingInviteState]);
+
+  const clearPendingFriendState = useCallback(() => {
+    clearPendingFriendUid();
+    setPendingFriendUid(null);
+    setPendingFriendCard(null);
+    setPendingFriendError(null);
+    if (typeof window !== 'undefined' && window.location.search.includes('addFriend=')) {
+      const rootHref = getAppRootUrl();
+      try {
+        const parsed = new URL(rootHref);
+        window.history.replaceState({}, '', parsed.pathname);
+      } catch {
+        window.history.replaceState({}, '', '/');
+      }
+    }
+  }, []);
+
+  // Keep the signed-in verified user's public PII-free FriendCard in sync for QR discovery
+  useEffect(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified || !profile) return;
+    const displayName = (profile.displayName || firebaseUser.displayName || 'PaySplitr User')
+      .trim()
+      .slice(0, 80);
+    const photoUrl = (profile.photoUrl || firebaseUser.photoURL || '').slice(0, 65536);
+    const upiId = (profile.upiId || '').trim().slice(0, 100);
+    const defaultCurrency = profile.defaultCurrency || 'INR';
+    const sig = `${firebaseUser.uid}|${displayName}|${upiId}|${defaultCurrency}|${photoUrl.length}|${photoUrl.slice(0, 48)}`;
+    if (syncedFriendCardSigRef.current === sig) return;
+    syncedFriendCardSigRef.current = sig;
+
+    (async () => {
+      try {
+        const cardRef = doc(db, 'friendCards', firebaseUser.uid);
+        const existingSnap = await getDoc(cardRef);
+        if (!existingSnap.exists()) {
+          await setDoc(cardRef, {
+            uid: firebaseUser.uid,
+            displayName,
+            photoUrl,
+            upiId,
+            defaultCurrency,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          const prev = existingSnap.data() as FriendCard;
+          if (
+            prev.displayName !== displayName ||
+            (prev.photoUrl || '') !== photoUrl ||
+            (prev.upiId || '') !== upiId ||
+            prev.defaultCurrency !== defaultCurrency
+          ) {
+            await updateDoc(cardRef, {
+              displayName,
+              photoUrl,
+              upiId,
+              defaultCurrency,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      } catch {
+        syncedFriendCardSigRef.current = '';
+      }
+    })();
+  }, [firebaseUser, profile]);
+
+  // Resolve pending friend link opened via phone camera / shared text
+  useEffect(() => {
+    if (!firebaseUser || !pendingFriendUid) return;
+    if (pendingFriendUid === firebaseUser.uid) {
+      clearPendingFriendState();
+      return;
+    }
+    const existingFriendLedger = groups.find(
+      (g) => g.kind === 'direct' && g.memberUids.includes(pendingFriendUid)
+    );
+    if (existingFriendLedger) {
+      setActiveGroupId(existingFriendLedger.id);
+      setActiveTab('overview');
+      clearPendingFriendState();
+      return;
+    }
+
+    let active = true;
+    getDoc(doc(db, 'friendCards', pendingFriendUid))
+      .then((snap) => {
+        if (!active) return;
+        if (snap.exists()) {
+          setPendingFriendCard(snap.data() as FriendCard);
+        } else {
+          clearPendingFriendState();
+        }
+      })
+      .catch(() => {
+        if (active) clearPendingFriendState();
+      });
+    return () => {
+      active = false;
+    };
+  }, [firebaseUser, pendingFriendUid, groups, clearPendingFriendState]);
 
   useEffect(() => {
     setAvatarFailed(false);
@@ -909,6 +1024,19 @@ export default function App() {
       }
     })();
   }, [firebaseUser, activeGroup, members, rawExpenses, rawSettlements, messages]);
+
+  // Keep the current user's member document photoUrl in sync for the active group
+  useEffect(() => {
+    if (!firebaseUser || !activeGroup || !profile) return;
+    const desiredPhotoUrl = (profile.photoUrl || firebaseUser.photoURL || '').slice(0, 65536);
+    if (!desiredPhotoUrl) return;
+    const myMember = members.find((m) => m.uid === firebaseUser.uid);
+    if (!myMember || (myMember.photoUrl || '') === desiredPhotoUrl) return;
+    updateDoc(doc(db, 'groups', activeGroup.id, 'members', myMember.id), {
+      photoUrl: desiredPhotoUrl,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+  }, [firebaseUser, activeGroup, profile, members]);
 
   // Resolve expense titles/notes & settlement memos (plaintext first, with graceful legacy decrypt fallback)
   useEffect(() => {
@@ -1830,6 +1958,30 @@ export default function App() {
         updatedAt: serverTimestamp(),
       });
       setProfile((prev) => (prev ? { ...prev, ...patch } : prev));
+      if (patch.photoUrl !== undefined) {
+        const syncedPhotoUrl = (patch.photoUrl || firebaseUser.photoURL || '').slice(0, 65536);
+        Promise.all(
+          groups.map(async (grp) => {
+            try {
+              const mSnap = await getDocs(
+                query(
+                  collection(db, 'groups', grp.id, 'members'),
+                  where('groupMemberUids', 'array-contains', firebaseUser.uid)
+                )
+              );
+              const mine = mSnap.docs.find((d) => (d.data() as GroupMember).uid === firebaseUser.uid);
+              if (mine && ((mine.data() as GroupMember).photoUrl || '') !== syncedPhotoUrl) {
+                await updateDoc(mine.ref, {
+                  photoUrl: syncedPhotoUrl,
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            } catch {
+              // Non-fatal if offline on another group
+            }
+          })
+        ).catch(() => {});
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}`);
     }
@@ -2205,6 +2357,7 @@ export default function App() {
       role: 'owner',
       displayName: profile.displayName,
       upiId: profile.upiId || '',
+      photoUrl: (profile.photoUrl || firebaseUser.photoURL || '').slice(0, 65536),
       createdBy: firebaseUser.uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -2221,24 +2374,54 @@ export default function App() {
     }
   };
 
-  const handleCreateDirectContact = async (payload: {
-    personName: string;
-    upiId: string;
-    baseCurrency: CurrencyCode;
-  }): Promise<{ groupId: string; inviteCode: string; personName: string } | null> => {
-    if (!firebaseUser || !profile) return null;
+  const handleAddFriendByUid = async (rawFriendUid: string) => {
+    if (!firebaseUser || !profile) return;
+    const friendUid = rawFriendUid.trim();
+    if (!friendUid) {
+      throw new Error('Invalid friend QR code.');
+    }
+    if (friendUid === firebaseUser.uid) {
+      throw new Error("You can't add yourself as a friend.");
+    }
+
+    // If already connected in Friends, open their existing 1-to-1 ledger immediately
+    const existingDirect = groups.find(
+      (g) => g.kind === 'direct' && g.memberUids.includes(friendUid)
+    );
+    if (existingDirect) {
+      setActiveGroupId(existingDirect.id);
+      setActiveTab('overview');
+      setMobileSidebarOpen(false);
+      showToast(`Opened Friends ledger with ${getGroupDisplayName(existingDirect)}`);
+      return;
+    }
+
+    const friendCardSnap = await getDoc(doc(db, 'friendCards', friendUid));
+    if (!friendCardSnap.exists()) {
+      throw new Error(
+        'Friend profile not found. Ask your friend to sign in to PaySplitr first so their QR code is active.'
+      );
+    }
+
+    const friendCard = friendCardSnap.data() as FriendCard;
+    const myDisplayName = (profile.displayName || firebaseUser.displayName || 'PaySplitr User')
+      .trim()
+      .slice(0, 80);
+    const friendDisplayName = (friendCard.displayName || 'Friend').trim().slice(0, 80);
     const groupId = makeId('grp');
-    const inviteCode = makeInviteCode(payload.personName);
+    const inviteCode = makeInviteCode(friendDisplayName);
+    const pairMemberUids = [firebaseUser.uid, friendCard.uid];
 
     const groupDoc: ExpenseGroup = {
       id: groupId,
       ownerId: firebaseUser.uid,
-      ownerDisplayName: profile.displayName,
-      memberUids: [firebaseUser.uid],
+      ownerDisplayName: myDisplayName,
+      peerDisplayName: friendDisplayName,
+      memberUids: pairMemberUids,
       kind: 'direct',
-      name: payload.personName,
+      name: friendDisplayName,
       archived: false,
-      baseCurrency: payload.baseCurrency,
+      baseCurrency: profile.defaultCurrency || friendCard.defaultCurrency || 'INR',
       budgetLimit: 0,
       inviteCode,
       createdAt: serverTimestamp(),
@@ -2250,7 +2433,7 @@ export default function App() {
     batch.set(doc(db, 'invites', inviteCode), {
       code: inviteCode,
       groupId,
-      groupName: payload.personName,
+      groupName: friendDisplayName,
       createdBy: firebaseUser.uid,
       createdAt: serverTimestamp(),
     });
@@ -2259,25 +2442,27 @@ export default function App() {
     batch.set(doc(db, 'groups', groupId, 'members', ownerMemberId), {
       id: ownerMemberId,
       groupId,
-      groupMemberUids: [firebaseUser.uid],
+      groupMemberUids: pairMemberUids,
       uid: firebaseUser.uid,
       role: 'owner',
-      displayName: profile.displayName,
-      upiId: profile.upiId || '',
+      displayName: myDisplayName,
+      upiId: (profile.upiId || '').slice(0, 100),
+      photoUrl: (profile.photoUrl || firebaseUser.photoURL || '').slice(0, 65536),
       createdBy: firebaseUser.uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
 
-    const contactMemberId = makeId('mem');
-    batch.set(doc(db, 'groups', groupId, 'members', contactMemberId), {
-      id: contactMemberId,
+    const peerMemberId = makeId('mem');
+    batch.set(doc(db, 'groups', groupId, 'members', peerMemberId), {
+      id: peerMemberId,
       groupId,
-      groupMemberUids: [firebaseUser.uid],
-      uid: '',
-      role: 'companion',
-      displayName: payload.personName,
-      upiId: payload.upiId,
+      groupMemberUids: pairMemberUids,
+      uid: friendCard.uid,
+      role: 'member',
+      displayName: friendDisplayName,
+      upiId: (friendCard.upiId || '').slice(0, 100),
+      photoUrl: (friendCard.photoUrl || '').slice(0, 65536),
       createdBy: firebaseUser.uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -2288,11 +2473,10 @@ export default function App() {
       setActiveGroupId(groupId);
       setActiveTab('overview');
       setMobileSidebarOpen(false);
-      showToast(`Created 1-to-1 ledger with ${payload.personName}`);
-      return { groupId, inviteCode, personName: payload.personName };
+      showToast(`Added ${friendDisplayName} to Friends!`);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `groups/${groupId}`);
-      return null;
+      throw err;
     }
   };
 
@@ -2520,6 +2704,7 @@ export default function App() {
       role: 'member',
       displayName: profile.displayName,
       upiId: profile.upiId || '',
+      photoUrl: (profile.photoUrl || firebaseUser.photoURL || '').slice(0, 65536),
       createdBy: firebaseUser.uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -2531,9 +2716,11 @@ export default function App() {
     showToast(`Joined "${groupName}"`);
   };
 
-  const handleAddCompanion = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!firebaseUser || !activeGroup || !newCompanionName.trim()) return;
+  const handleAddPlaceholderMember = async (name: string, upiId: string) => {
+    if (!firebaseUser || !activeGroup) return;
+    const cleanName = name.trim().slice(0, 80);
+    if (!cleanName) return;
+    const cleanUpi = upiId.trim().slice(0, 100);
     const mId = makeId('mem');
     try {
       await setDoc(doc(db, 'groups', activeGroup.id, 'members', mId), {
@@ -2542,17 +2729,294 @@ export default function App() {
         groupMemberUids: activeGroup.memberUids,
         uid: '',
         role: 'companion',
-        displayName: newCompanionName.trim(),
-        upiId: newCompanionUpi.trim(),
+        displayName: cleanName,
+        upiId: cleanUpi,
         createdBy: firebaseUser.uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      setNewCompanionName('');
-      setNewCompanionUpi('');
-      showToast('Added group companion');
+      showToast(`Added placeholder member "${cleanName}"`);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `groups/${activeGroup.id}/members/${mId}`);
+      throw err;
+    }
+  };
+
+  const handleMigratePlaceholderMember = async (
+    placeholderMember: GroupMember,
+    targetRealMember: GroupMember
+  ) => {
+    if (!firebaseUser || !activeGroup) return;
+    if (activeGroup.ownerId !== firebaseUser.uid) {
+      throw new Error('Only the group owner can migrate placeholder members.');
+    }
+    if (placeholderMember.uid && placeholderMember.role !== 'companion') {
+      throw new Error('Only placeholder members can be migrated.');
+    }
+    if (!targetRealMember.uid || targetRealMember.role === 'companion') {
+      throw new Error('Target member must be a real signed-in user.');
+    }
+    if (placeholderMember.id === targetRealMember.id) {
+      throw new Error('Cannot migrate a member to themselves.');
+    }
+
+    const groupId = activeGroup.id;
+    try {
+      const [eSnap, sSnap] = await Promise.all([
+        getDocs(
+          query(
+            collection(db, 'groups', groupId, 'expenses'),
+            where('groupMemberUids', 'array-contains', firebaseUser.uid)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, 'groups', groupId, 'settlements'),
+            where('groupMemberUids', 'array-contains', firebaseUser.uid)
+          )
+        ),
+      ]);
+
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+      // Move all expenses (payer + split shares) from placeholder to target real user
+      eSnap.docs.forEach((d) => {
+        const exp = d.data() as GroupExpense;
+        const nextSplits = { ...(exp.splits || {}) };
+        let changed = false;
+        if (placeholderMember.id in nextSplits) {
+          nextSplits[targetRealMember.id] = Number(
+            ((nextSplits[targetRealMember.id] || 0) + nextSplits[placeholderMember.id]).toFixed(2)
+          );
+          delete nextSplits[placeholderMember.id];
+          changed = true;
+        }
+        const nextPaidBy =
+          exp.paidByMemberId === placeholderMember.id ? targetRealMember.id : exp.paidByMemberId;
+        if (nextPaidBy !== exp.paidByMemberId) changed = true;
+        if (changed) {
+          ops.push((b) =>
+            b.update(d.ref, {
+              paidByMemberId: nextPaidBy,
+              splits: nextSplits,
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
+      });
+
+      // Move settlements involving placeholder (recreate with remapped IDs; drop self-settlements)
+      sSnap.docs.forEach((d) => {
+        const st = d.data() as GroupSettlement;
+        if (st.fromMemberId !== placeholderMember.id && st.toMemberId !== placeholderMember.id) {
+          return;
+        }
+        const nextFrom =
+          st.fromMemberId === placeholderMember.id ? targetRealMember.id : st.fromMemberId;
+        const nextTo =
+          st.toMemberId === placeholderMember.id ? targetRealMember.id : st.toMemberId;
+        ops.push((b) => b.delete(d.ref));
+        if (nextFrom !== nextTo) {
+          const newStId = makeId('set');
+          const migratedSettlement: Record<string, unknown> = {
+            id: newStId,
+            groupId,
+            groupMemberUids: activeGroup.memberUids,
+            fromMemberId: nextFrom,
+            toMemberId: nextTo,
+            amount: st.amount,
+            currency: st.currency,
+            fxRateToBase: st.fxRateToBase,
+            baseAmount: st.baseAmount,
+            method: st.method,
+            status: 'completed',
+            transactionRef: st.transactionRef,
+            createdBy: firebaseUser.uid,
+            createdAt: serverTimestamp(),
+          };
+          if (st.memo) migratedSettlement.memo = st.memo.slice(0, 300);
+          if (st.encryptedMemo) migratedSettlement.encryptedMemo = st.encryptedMemo;
+          if (st.encryptedMemoIv) migratedSettlement.encryptedMemoIv = st.encryptedMemoIv;
+          ops.push((b) =>
+            b.set(doc(db, 'groups', groupId, 'settlements', newStId), migratedSettlement)
+          );
+        }
+      });
+
+      // Delete the placeholder member once migrated
+      ops.push((b) => b.delete(doc(db, 'groups', groupId, 'members', placeholderMember.id)));
+
+      for (let i = 0; i < ops.length; i += 400) {
+        const batch = writeBatch(db);
+        ops.slice(i, i + 400).forEach((fn) => fn(batch));
+        await batch.commit();
+      }
+
+      showToast(
+        `Migrated ${placeholderMember.displayName} to ${targetRealMember.displayName}`
+      );
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.WRITE,
+        `groups/${groupId}/members/${placeholderMember.id}`
+      );
+      throw err;
+    }
+  };
+
+  const handleRemoveMember = async (
+    targetMember: GroupMember,
+    settlementOption: MemberRemovalSettlementOption
+  ) => {
+    if (!firebaseUser || !activeGroup) return;
+    if (activeGroup.ownerId !== firebaseUser.uid) {
+      throw new Error('Only the group owner can remove members.');
+    }
+    if (targetMember.role === 'owner' || targetMember.uid === activeGroup.ownerId) {
+      throw new Error('The group owner cannot be removed.');
+    }
+
+    const groupId = activeGroup.id;
+    const hasAuthUidInGroup = Boolean(
+      targetMember.uid && activeGroup.memberUids.includes(targetMember.uid)
+    );
+    const nextMemberUids = hasAuthUidInGroup
+      ? activeGroup.memberUids.filter((uid) => uid !== targetMember.uid)
+      : activeGroup.memberUids;
+
+    // Prepare balance redistribution settlement records if needed
+    const targetNetBase =
+      balances.find((b) => b.memberId === targetMember.id)?.netBalanceBase || 0;
+    const remainingMembers = members.filter((m) => m.id !== targetMember.id);
+    const absBase = Number(Math.abs(targetNetBase).toFixed(2));
+    const adjustments: Array<{ recipientId: string; amountBase: number; memo: string }> = [];
+
+    if (absBase >= 0.01 && remainingMembers.length > 0 && settlementOption.mode !== 'write_off') {
+      if (settlementOption.mode === 'distribute_all') {
+        const totalCents = Math.round(absBase * 100);
+        const baseCents = Math.floor(totalCents / remainingMembers.length);
+        const remainderCents = totalCents - baseCents * remainingMembers.length;
+        remainingMembers.forEach((recipient, idx) => {
+          const shareCents = baseCents + (idx < remainderCents ? 1 : 0);
+          if (shareCents > 0) {
+            adjustments.push({
+              recipientId: recipient.id,
+              amountBase: Number((shareCents / 100).toFixed(2)),
+              memo: `Balance share distributed from removed member ${targetMember.displayName}`,
+            });
+          }
+        });
+      } else if (settlementOption.mode === 'assign_one') {
+        const recipient = remainingMembers.find((m) => m.id === settlementOption.targetMemberId);
+        if (!recipient) {
+          throw new Error('Selected member was not found in this group.');
+        }
+        adjustments.push({
+          recipientId: recipient.id,
+          amountBase: absBase,
+          memo: `Unsettled balance transferred from removed member ${targetMember.displayName}`,
+        });
+      }
+    }
+
+    try {
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+      // Create rebalancing settlement records so computeGroupBalances reflects the chosen settlement option
+      adjustments.forEach((adj) => {
+        const stId = makeId('set');
+        // If removed member owed money (targetNetBase < 0), recipient absorbs debt (net decreases -> toMemberId = recipient).
+        // If removed member was owed money (targetNetBase > 0), recipient absorbs credit (net increases -> fromMemberId = recipient).
+        const fromMemberId = targetNetBase < 0 ? targetMember.id : adj.recipientId;
+        const toMemberId = targetNetBase < 0 ? adj.recipientId : targetMember.id;
+        ops.push((b) =>
+          b.set(doc(db, 'groups', groupId, 'settlements', stId), {
+            id: stId,
+            groupId,
+            groupMemberUids: nextMemberUids,
+            fromMemberId,
+            toMemberId,
+            amount: adj.amountBase,
+            currency: activeGroup.baseCurrency,
+            fxRateToBase: 1,
+            baseAmount: adj.amountBase,
+            method: 'cash',
+            status: 'completed',
+            transactionRef: `REBAL-${makeId('adj').slice(0, 14)}`,
+            memo: adj.memo.slice(0, 300),
+            createdBy: firebaseUser.uid,
+            createdAt: serverTimestamp(),
+          })
+        );
+      });
+
+      ops.push((b) => b.delete(doc(db, 'groups', groupId, 'members', targetMember.id)));
+
+      if (hasAuthUidInGroup) {
+        const [mSnap, eSnap, sSnap, msgSnap] = await Promise.all([
+          getDocs(
+            query(
+              collection(db, 'groups', groupId, 'members'),
+              where('groupMemberUids', 'array-contains', firebaseUser.uid)
+            )
+          ),
+          getDocs(
+            query(
+              collection(db, 'groups', groupId, 'expenses'),
+              where('groupMemberUids', 'array-contains', firebaseUser.uid)
+            )
+          ),
+          getDocs(
+            query(
+              collection(db, 'groups', groupId, 'settlements'),
+              where('groupMemberUids', 'array-contains', firebaseUser.uid)
+            )
+          ),
+          getDocs(
+            query(
+              collection(db, 'groups', groupId, 'messages'),
+              where('groupMemberUids', 'array-contains', firebaseUser.uid)
+            )
+          ),
+        ]);
+
+        mSnap.docs.forEach((d) => {
+          if (d.id === targetMember.id) return;
+          ops.push((b) =>
+            b.update(d.ref, { groupMemberUids: nextMemberUids, updatedAt: serverTimestamp() })
+          );
+        });
+        eSnap.docs.forEach((d) => {
+          ops.push((b) =>
+            b.update(d.ref, { groupMemberUids: nextMemberUids, updatedAt: serverTimestamp() })
+          );
+        });
+        sSnap.docs.forEach((d) => {
+          ops.push((b) => b.update(d.ref, { groupMemberUids: nextMemberUids }));
+        });
+        msgSnap.docs.forEach((d) => {
+          ops.push((b) => b.update(d.ref, { groupMemberUids: nextMemberUids }));
+        });
+
+        ops.push((b) =>
+          b.update(doc(db, 'groups', groupId), {
+            memberUids: nextMemberUids,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+
+      for (let i = 0; i < ops.length; i += 400) {
+        const batch = writeBatch(db);
+        ops.slice(i, i + 400).forEach((fn) => fn(batch));
+        await batch.commit();
+      }
+
+      showToast(`Removed ${targetMember.displayName} from ${activeGroupDisplayName}`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `groups/${groupId}/members/${targetMember.id}`);
+      throw err;
     }
   };
 
@@ -2864,11 +3328,12 @@ export default function App() {
     <CurrencyIcon currency={accountCurrency} className={className} />
   );
 
-  const primaryNavItems: { id: 'overview' | 'expenses' | 'analytics' | 'chat'; label: string; Icon: React.FC<{ className?: string }> }[] = [
+  const primaryNavItems: { id: 'overview' | 'expenses' | 'analytics' | 'chat' | 'members'; label: string; Icon: React.FC<{ className?: string }> }[] = [
     { id: 'overview', label: 'Overview', Icon: LayoutDashboard },
     { id: 'expenses', label: 'Expenses', Icon: AccountCurrencyNavIcon },
     { id: 'analytics', label: 'Analytics', Icon: PieChart },
     { id: 'chat', label: 'Chat', Icon: MessageSquare },
+    { id: 'members', label: 'Members', Icon: Users },
   ];
 
   const currencySelectOptions = CURRENCY_LIST.map((c) => ({
@@ -3054,11 +3519,11 @@ export default function App() {
           </button>
         </div>
 
-        {/* Non-Group (1-to-1 Individuals) */}
+        {/* Friends (1-to-1 Individuals) */}
         <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
           <div className="flex items-center justify-between px-1">
             <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Non-Group
+              Friends
             </span>
             <span className="font-mono text-[11px] text-slate-400">
               {activeDirectContacts.length}
@@ -3084,7 +3549,7 @@ export default function App() {
             className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-emerald-700 dark:text-emerald-400 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
             <UserPlus className="w-4 h-4" />
-            <span>Invite Friends</span>
+            <span>Add Friends</span>
           </button>
         </div>
 
@@ -3397,7 +3862,7 @@ export default function App() {
                 <div className="mt-1 space-y-1.5">
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     {activeGroup.kind === 'direct'
-                      ? 'Non-Group · 1-to-1 Ledger'
+                      ? 'Friends · 1-to-1 Ledger'
                       : activeGroup.kind === 'trip'
                       ? `Trip Ledger${activeGroupTripDateLabel ? ` · ${activeGroupTripDateLabel}` : ''}`
                       : 'Household Ledger'}{' '}
@@ -3640,40 +4105,6 @@ export default function App() {
                     groupCurrency={activeGroup.baseCurrency}
                     displayCurrency={activeDisplayCurrency}
                   />
-
-                  {activeGroup.kind !== 'direct' && (
-                    <form
-                      onSubmit={handleAddCompanion}
-                      className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5"
-                    >
-                      <p className="text-xs font-medium text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>Add Trip Companion</span>
-                      </p>
-                      <div className="flex flex-wrap xl:flex-nowrap gap-2">
-                        <input
-                          type="text"
-                          value={newCompanionName}
-                          onChange={(e) => setNewCompanionName(e.target.value)}
-                          placeholder="Friend name"
-                          className="flex-1 min-w-[120px] min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-xs"
-                        />
-                        <input
-                          type="text"
-                          value={newCompanionUpi}
-                          onChange={(e) => setNewCompanionUpi(e.target.value)}
-                          placeholder="UPI ID (opt)"
-                          className="w-28 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-mono text-xs"
-                        />
-                        <button
-                          type="submit"
-                          className="min-h-[40px] px-3.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
-                        >
-                          Add
-                        </button>
-                      </div>
-                    </form>
-                  )}
                 </section>
               </div>
 
@@ -3795,45 +4226,6 @@ export default function App() {
                   )}
                 </section>
               </div>
-
-              {/* Group Invite Code & Shareable Link */}
-              <section className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="space-y-1 min-w-0">
-                  <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                    <Users className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                    <span>
-                      {activeGroup.kind === 'direct' ? 'Individual Invite' : 'Group Invite'}
-                    </span>
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {activeGroup.kind === 'direct'
-                      ? `Share the code or invite link with ${activeGroupDisplayName} to sync expenses and chat.`
-                      : `${members.length} ${members.length === 1 ? 'member' : 'members'} · Share the invite code or link so friends can join directly.`}
-                  </p>
-                </div>
-                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(activeGroup.inviteCode);
-                      setCopiedInvite(true);
-                      setTimeout(() => setCopiedInvite(false), 1800);
-                    }}
-                    className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-emerald-700/50 dark:hover:border-emerald-400/50 text-xs font-mono font-semibold text-emerald-700 dark:text-emerald-400 flex items-center justify-center gap-2 shrink-0 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <span>{activeGroup.inviteCode}</span>
-                    {copiedInvite ? <CheckCircle2 className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowShareInviteModal(true)}
-                    className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 text-white dark:text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <Share2 className="w-4 h-4" />
-                    <span>Share Link</span>
-                  </button>
-                </div>
-              </section>
 
               {/* Group-Specific Display Currency Switcher */}
               <section className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -4043,29 +4435,40 @@ export default function App() {
               {decryptedSettlements.length > 0 && (
                 <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3">
                   <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
-                    Recorded UPI Settlements
+                    Recorded Settlements
                   </h3>
                   <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {decryptedSettlements.map((st) => (
-                      <div key={st.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                        <div>
-                          <p className="font-medium text-slate-800 dark:text-slate-200">
-                            {memberLookup.get(st.fromMemberId) || 'Member'} paid{' '}
-                            {memberLookup.get(st.toMemberId) || 'Member'}
-                          </p>
-                          <p className="font-mono text-[11px] text-slate-500 mt-0.5">
-                            {st.method === 'upi_qr' ? 'UPI' : st.method} · Ref: {st.transactionRef}
-                            {st.memo ? ` · ${st.memo}` : ''}
-                          </p>
+                    {decryptedSettlements.map((st) => {
+                      const isRebalance = st.transactionRef.startsWith('REBAL-');
+                      const fromLabel = memberLookup.get(st.fromMemberId) || 'Removed member';
+                      const toLabel = memberLookup.get(st.toMemberId) || 'Removed member';
+                      return (
+                        <div key={st.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                          <div>
+                            <p className="font-medium text-slate-800 dark:text-slate-200">
+                              {isRebalance && st.memo
+                                ? st.memo
+                                : `${fromLabel} paid ${toLabel}`}
+                            </p>
+                            <p className="font-mono text-[11px] text-slate-500 mt-0.5">
+                              {isRebalance
+                                ? 'Balance adjustment'
+                                : st.method === 'upi_qr'
+                                ? 'UPI'
+                                : st.method}{' '}
+                              · Ref: {st.transactionRef}
+                              {!isRebalance && st.memo ? ` · ${st.memo}` : ''}
+                            </p>
+                          </div>
+                          <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                            {formatMoney(
+                              convertCurrency(st.baseAmount, activeGroup.baseCurrency, activeDisplayCurrency),
+                              activeDisplayCurrency
+                            )}
+                          </span>
                         </div>
-                        <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                          {formatMoney(
-                            convertCurrency(st.baseAmount, activeGroup.baseCurrency, activeDisplayCurrency),
-                            activeDisplayCurrency
-                          )}
-                        </span>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -4101,6 +4504,32 @@ export default function App() {
               members={members}
               messages={messages}
               onSendMessage={handleSendMessage}
+            />
+          )}
+
+          {/* MEMBERS TAB */}
+          {activeGroup && activeTab === 'members' && (
+            <MembersView
+              group={activeGroup}
+              groupDisplayName={activeGroupDisplayName}
+              members={members}
+              expenses={decryptedExpenses}
+              settlements={rawSettlements}
+              balances={balances}
+              displayCurrency={activeDisplayCurrency}
+              currentUserUid={firebaseUser.uid}
+              currentUserPhotoUrl={userPhoto || undefined}
+              isGroupOwner={isGroupCreator}
+              copiedInvite={copiedInvite}
+              onCopyInviteCode={() => {
+                navigator.clipboard.writeText(activeGroup.inviteCode);
+                setCopiedInvite(true);
+                setTimeout(() => setCopiedInvite(false), 1800);
+              }}
+              onOpenShareInvite={() => setShowShareInviteModal(true)}
+              onAddPlaceholderMember={handleAddPlaceholderMember}
+              onMigratePlaceholderMember={handleMigratePlaceholderMember}
+              onRemoveMember={handleRemoveMember}
             />
           )}
 
@@ -4165,7 +4594,7 @@ export default function App() {
       {isGroupWorkspacePage && activeGroup && (
         <nav
           aria-label="Mobile bottom navigation"
-          className="lg:hidden shrink-0 z-40 h-14 pb-safe bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center no-print"
+          className="lg:hidden shrink-0 z-40 h-14 pb-safe bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center no-print"
         >
           {primaryNavItems.map(({ id, label, Icon }) => {
             const isActive = activeTab === id;
@@ -4256,13 +4685,13 @@ export default function App() {
         )}
 
         {showInviteIndividualModal && (
-          <InviteIndividualModal
+          <AddFriendModal
             open={showInviteIndividualModal}
             onClose={() => setShowInviteIndividualModal(false)}
-            defaultCurrency={accountCurrency}
-            inviterName={profile.displayName}
-            onCreateDirectContact={handleCreateDirectContact}
-            onJoinGroup={handleJoinGroup}
+            currentUserUid={firebaseUser.uid}
+            currentUserName={profile.displayName}
+            currentUserPhotoUrl={userPhoto || undefined}
+            onAddFriendByUid={handleAddFriendByUid}
           />
         )}
 
@@ -4376,6 +4805,91 @@ export default function App() {
               >
                 <Users className="w-4 h-4" />
                 <span>{joiningPendingInvite ? 'Joining...' : 'Join Now'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pending Friend Link Confirmation Modal (opened via Phone Camera QR or Shared Link) */}
+      {pendingFriendUid && pendingFriendCard && !pendingInvite && !showSetupWizard && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4 no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="add-friend-link-title"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-11 h-11 rounded-full overflow-hidden bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 flex items-center justify-center text-emerald-700 dark:text-emerald-400 shrink-0">
+                  {pendingFriendCard.photoUrl ? (
+                    <img
+                      src={pendingFriendCard.photoUrl}
+                      alt={pendingFriendCard.displayName}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <UserPlus className="w-5 h-5" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h2
+                    id="add-friend-link-title"
+                    className="font-display text-base font-bold text-slate-900 dark:text-white truncate"
+                  >
+                    Add {pendingFriendCard.displayName} to Friends?
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    You&rsquo;ll both appear in each other&rsquo;s Friends list for 1-to-1 expenses and chat.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={clearPendingFriendState}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                aria-label="Dismiss"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {pendingFriendError && (
+              <p className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 rounded-xl px-3 py-2">
+                {pendingFriendError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={clearPendingFriendState}
+                className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
+              >
+                Not Now
+              </button>
+              <button
+                type="button"
+                disabled={addingPendingFriend}
+                onClick={async () => {
+                  setAddingPendingFriend(true);
+                  setPendingFriendError(null);
+                  try {
+                    await handleAddFriendByUid(pendingFriendUid);
+                    clearPendingFriendState();
+                  } catch (err) {
+                    setPendingFriendError(
+                      err instanceof Error ? err.message : 'Unable to add friend right now.'
+                    );
+                  } finally {
+                    setAddingPendingFriend(false);
+                  }
+                }}
+                className="min-h-[42px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-400 dark:hover:bg-emerald-300 disabled:opacity-60 text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>{addingPendingFriend ? 'Adding...' : 'Add Friend'}</span>
               </button>
             </div>
           </div>
